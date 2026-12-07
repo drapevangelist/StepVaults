@@ -1,0 +1,6 @@
+{
+  "name": "StepVault",
+  "description": "Step-verified USDC milestone vaults powered by Stellar Soroban smart contracts and Google Health telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
