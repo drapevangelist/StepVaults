@@ -1,17 +1,101 @@
-import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import { getNetworkConfig, type VeilNetworkName } from 'invisible-wallet-sdk';
+import {
+  Account,
+  Asset,
+  Contract,
+  Keypair,
+  Networks,
+  StrKey,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc as SorobanRpc,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk';
+import {
+  createNamespacedStorageAdapter,
+  getNetworkConfig,
+  getUsdcIssuer,
+  WALLET_KEYS,
+  MAINNET_KEY_SUFFIX,
+  type StorageAdapter,
+} from 'invisible-wallet-sdk';
 
-export function getVeilConfig(network: 'Stellar Testnet' | 'Mainnet Preview') {
-  const networkName: VeilNetworkName = network === 'Mainnet Preview' ? 'mainnet' : 'testnet';
-  const net = getNetworkConfig(networkName);
+export const STELLAR_MAINNET_RPC_URLS: string[] = [
+  (import.meta.env.VITE_STELLAR_MAINNET_RPC_URL as string | undefined)?.trim(),
+  'https://mainnet.sorobanrpc.com',
+  'https://rpc.lightsail.network/',
+].filter((url): url is string => Boolean(url));
+
+export const STELLAR_MAINNET_HORIZON_URL = 'https://horizon.stellar.org';
+export const STELLAR_MAINNET_USDC_ISSUER = getUsdcIssuer('mainnet');
+export const STELLAR_MAINNET_XLM_CONTRACT_ID = Asset.native().contractId(Networks.PUBLIC);
+export const STELLAR_MAINNET_USDC_CONTRACT_ID = new Asset(
+  'USDC',
+  STELLAR_MAINNET_USDC_ISSUER
+).contractId(Networks.PUBLIC);
+
+export const VEIL_CONNECT_APP_ID =
+  (import.meta.env.VITE_VEIL_APP_ID as string | undefined)?.trim() || 'stepvault';
+
+export function getVeilMainnetConfig() {
+  const net = getNetworkConfig('mainnet');
   return {
     factoryAddress: net.factoryContractId,
-    rpcUrl: net.rpcUrl || 'https://soroban-testnet.stellar.org',
-    networkPassphrase: net.networkPassphrase,
-    horizonUrl: net.horizonUrl,
-    friendbotUrl: net.friendbotUrl,
-    displayName: net.displayName,
+    rpcUrl: STELLAR_MAINNET_RPC_URLS[0] || 'https://mainnet.sorobanrpc.com',
+    rpcUrls: STELLAR_MAINNET_RPC_URLS,
+    networkPassphrase: Networks.PUBLIC,
+    horizonUrl: STELLAR_MAINNET_HORIZON_URL,
+    displayName: 'Stellar Mainnet' as const,
   };
+}
+
+let cachedMainnetStorage: StorageAdapter | null = null;
+
+export function getMainnetVeilStorageAdapter(): StorageAdapter {
+  if (cachedMainnetStorage) return cachedMainnetStorage;
+  const backing: StorageAdapter =
+    typeof localStorage !== 'undefined'
+      ? {
+          getItem: (k) => localStorage.getItem(k),
+          setItem: (k, v) => localStorage.setItem(k, v),
+          removeItem: (k) => localStorage.removeItem(k),
+        }
+      : {
+          getItem: () => null,
+          setItem: () => {},
+          removeItem: () => {},
+        };
+  cachedMainnetStorage = createNamespacedStorageAdapter(backing, () => 'mainnet');
+  return cachedMainnetStorage;
+}
+
+export function getStoredMainnetCredentialId(): string | undefined {
+  try {
+    return (
+      localStorage.getItem(`invisible_wallet_key_id${MAINNET_KEY_SUFFIX}`) ?? undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+export function getStoredMainnetAddress(): string | null {
+  try {
+    return localStorage.getItem(`invisible_wallet_address${MAINNET_KEY_SUFFIX}`);
+  } catch {
+    return null;
+  }
+}
+
+export function clearVeilStoredKeys(): void {
+  try {
+    for (const key of WALLET_KEYS) {
+      localStorage.removeItem(key);
+      localStorage.removeItem(`${key}${MAINNET_KEY_SUFFIX}`);
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
 }
 
 export function formatShortStellarAddress(address: string): string {
@@ -24,75 +108,254 @@ export function isValidStellarContractOrAccount(address: string): boolean {
   return StrKey.isValidContract(trimmed) || StrKey.isValidEd25519PublicKey(trimmed);
 }
 
-export async function fundEphemeralTestnetSigner(): Promise<Keypair> {
-  const feePayer = Keypair.random();
-  const res = await fetch(
-    `https://friendbot.stellar.org/?addr=${encodeURIComponent(feePayer.publicKey())}`
-  );
-  if (!res.ok) {
-    throw new Error(`Friendbot fee-payer funding failed (${res.status})`);
+async function withMainnetRpcFailover<T>(
+  operation: (server: SorobanRpc.Server) => Promise<T>
+): Promise<T> {
+  let lastError: unknown;
+  for (const rpcUrl of STELLAR_MAINNET_RPC_URLS) {
+    try {
+      const server = new SorobanRpc.Server(rpcUrl);
+      return await operation(server);
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      // If the RPC responded cleanly with "not found", no need to retry another endpoint
+      if (msg.includes('not found')) {
+        throw err;
+      }
+    }
   }
-  return feePayer;
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Unable to reach Stellar Mainnet Soroban RPC.');
 }
 
-export async function fundAddressWithFriendbot(address: string): Promise<void> {
-  if (!StrKey.isValidEd25519PublicKey(address)) {
-    throw new Error('Friendbot only funds standard Stellar G... accounts directly.');
-  }
-  const res = await fetch(
-    `https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`
-  );
-  if (!res.ok) {
-    throw new Error(`Friendbot request failed (${res.status})`);
+export async function verifyMainnetContractExists(contractId: string): Promise<boolean> {
+  if (!StrKey.isValidContract(contractId)) return false;
+  try {
+    await withMainnetRpcFailover((server) =>
+      server.getContractData(
+        contractId,
+        xdr.ScVal.scvLedgerKeyContractInstance(),
+        SorobanRpc.Durability.Persistent
+      )
+    );
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (msg.includes('not found')) return false;
+    throw err;
   }
 }
 
-export async function fetchFreighterPublicKey(): Promise<string> {
+async function fetchSacTokenBalance(
+  accountOrContractId: string,
+  tokenContractId: string
+): Promise<number | null> {
+  try {
+    const simResult = await withMainnetRpcFailover(async (server) => {
+      const dummyKey = Keypair.random().publicKey();
+      const dummyAccount = new Account(dummyKey, '0');
+      const tokenContract = new Contract(tokenContractId);
+      const tx = new TransactionBuilder(dummyAccount, {
+        fee: '100',
+        networkPassphrase: Networks.PUBLIC,
+      })
+        .addOperation(
+          tokenContract.call('balance', nativeToScVal(accountOrContractId, { type: 'address' }))
+        )
+        .setTimeout(30)
+        .build();
+      return server.simulateTransaction(tx);
+    });
+
+    if (SorobanRpc.Api.isSimulationSuccess(simResult) && simResult.result?.retval) {
+      const raw = scValToNative(simResult.result.retval);
+      const stroops = typeof raw === 'bigint' ? Number(raw) : Number(raw ?? 0);
+      if (Number.isFinite(stroops)) {
+        return Number((stroops / 10_000_000).toFixed(4));
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export interface MainnetBalances {
+  xlm: number;
+  usdc: number;
+  exists: boolean;
+}
+
+export async function fetchHorizonBalances(accountId: string): Promise<MainnetBalances | null> {
+  if (!StrKey.isValidEd25519PublicKey(accountId)) return null;
+  const res = await fetch(`${STELLAR_MAINNET_HORIZON_URL}/accounts/${encodeURIComponent(accountId)}`);
+  if (res.status === 404) {
+    return { xlm: 0, usdc: 0, exists: false };
+  }
+  if (!res.ok) return null;
+
+  const data = (await res.json()) as {
+    balances?: Array<{
+      asset_type: string;
+      asset_code?: string;
+      asset_issuer?: string;
+      balance: string;
+    }>;
+  };
+
+  let xlm = 0;
+  let usdc = 0;
+  for (const b of data.balances ?? []) {
+    if (b.asset_type === 'native') {
+      xlm = Number(b.balance) || 0;
+    } else if (
+      b.asset_code === 'USDC' &&
+      b.asset_issuer === STELLAR_MAINNET_USDC_ISSUER
+    ) {
+      usdc = Number(b.balance) || 0;
+    }
+  }
+  return { xlm, usdc, exists: true };
+}
+
+export async function fetchMainnetBalances(address: string): Promise<MainnetBalances> {
+  const trimmed = address.trim();
+  if (StrKey.isValidEd25519PublicKey(trimmed)) {
+    const horizon = await fetchHorizonBalances(trimmed);
+    if (horizon) return horizon;
+    return { xlm: 0, usdc: 0, exists: false };
+  }
+
+  if (StrKey.isValidContract(trimmed)) {
+    const exists = await verifyMainnetContractExists(trimmed);
+    if (!exists) return { xlm: 0, usdc: 0, exists: false };
+
+    const [xlm, usdc] = await Promise.all([
+      fetchSacTokenBalance(trimmed, STELLAR_MAINNET_XLM_CONTRACT_ID),
+      fetchSacTokenBalance(trimmed, STELLAR_MAINNET_USDC_CONTRACT_ID),
+    ]);
+    return {
+      xlm: xlm ?? 0,
+      usdc: usdc ?? 0,
+      exists: true,
+    };
+  }
+
+  return { xlm: 0, usdc: 0, exists: false };
+}
+
+export async function fetchFreighterConnection(): Promise<{
+  publicKey: string;
+  networkPassphrase?: string;
+  networkName?: string;
+}> {
   const win = window as unknown as {
     freighterApi?: {
-      isConnected: () => Promise<boolean>;
+      isConnected?: () => Promise<boolean | { isConnected?: boolean }>;
       requestAccess?: () => Promise<{ address?: string; error?: string } | string>;
       getAddress?: () => Promise<{ address?: string; error?: string }>;
       getPublicKey?: () => Promise<string>;
+      getNetwork?: () => Promise<{ network?: string; networkPassphrase?: string } | string>;
+      getNetworkDetails?: () => Promise<{ network?: string; networkPassphrase?: string }>;
     };
   };
 
   if (!win.freighterApi) {
     throw new Error(
-      'Freighter browser extension not detected. Install Freighter or use Veil Passkey Sign-In.'
+      'Freighter browser extension not detected. Install Freighter or use Veil Connect.'
     );
   }
 
+  let publicKey = '';
   if (win.freighterApi.requestAccess) {
     const access = await win.freighterApi.requestAccess();
-    if (typeof access === 'string' && access) return access;
-    if (typeof access === 'object' && access?.address) return access.address;
-    if (typeof access === 'object' && access?.error) throw new Error(access.error);
+    if (typeof access === 'string' && access) {
+      publicKey = access;
+    } else if (typeof access === 'object' && access?.address) {
+      publicKey = access.address;
+    } else if (typeof access === 'object' && access?.error) {
+      throw new Error(access.error);
+    }
   }
 
-  if (win.freighterApi.getAddress) {
+  if (!publicKey && win.freighterApi.getAddress) {
     const addrObj = await win.freighterApi.getAddress();
-    if (addrObj?.address) return addrObj.address;
+    if (addrObj?.error) throw new Error(addrObj.error);
+    if (addrObj?.address) publicKey = addrObj.address;
   }
 
-  if (win.freighterApi.getPublicKey) {
-    const pk = await win.freighterApi.getPublicKey();
-    if (pk) return pk;
+  if (!publicKey && win.freighterApi.getPublicKey) {
+    publicKey = (await win.freighterApi.getPublicKey()) || '';
   }
 
-  throw new Error('Unable to retrieve public key from Freighter.');
+  if (!publicKey) {
+    throw new Error('Unable to retrieve public key from Freighter.');
+  }
+
+  let networkPassphrase: string | undefined;
+  let networkName: string | undefined;
+  try {
+    if (win.freighterApi.getNetworkDetails) {
+      const details = await win.freighterApi.getNetworkDetails();
+      networkPassphrase = details?.networkPassphrase;
+      networkName = details?.network;
+    } else if (win.freighterApi.getNetwork) {
+      const net = await win.freighterApi.getNetwork();
+      if (typeof net === 'string') {
+        networkName = net;
+      } else if (net && typeof net === 'object') {
+        networkName = net.network;
+        networkPassphrase = net.networkPassphrase;
+      }
+    }
+  } catch {
+    // Non-fatal if extension version lacks network detail inspection
+  }
+
+  return { publicKey, networkPassphrase, networkName };
 }
 
-export async function fetchHorizonXlmBalance(
-  accountId: string,
-  horizonUrl: string
-): Promise<number | null> {
-  if (!StrKey.isValidEd25519PublicKey(accountId)) return null;
-  const res = await fetch(`${horizonUrl}/accounts/${encodeURIComponent(accountId)}`);
-  if (!res.ok) return null;
-  const data = (await res.json()) as {
-    balances?: Array<{ asset_type: string; balance: string }>;
-  };
-  const native = data.balances?.find((b) => b.asset_type === 'native');
-  return native ? Number(native.balance) : 0;
+interface VeilConnectClient {
+  connect: () => Promise<{ address: string; network?: string }>;
+  pay: (payment: {
+    to: string;
+    amount: string | number;
+    asset?: string;
+    reference?: string;
+  }) => Promise<{ hash: string; reference?: string; network?: string; from?: string }>;
+  invoke: (call: {
+    contract: string;
+    method: string;
+    args?: Array<{ type: string; value: string | number | boolean }>;
+  }) => Promise<{ hash: string; network?: string; contract?: string; method?: string }>;
+  addMoney?: () => Promise<void>;
+  cashOut?: () => Promise<void>;
+}
+
+interface VeilConnectGlobal {
+  init: (options: { app: string }) => VeilConnectClient;
+  origin?: string;
+}
+
+export function getVeilConnectGlobal(): VeilConnectGlobal | null {
+  const win = window as unknown as { VeilConnect?: VeilConnectGlobal };
+  return win.VeilConnect ?? null;
+}
+
+export function connectWithVeilApp(appId: string = VEIL_CONNECT_APP_ID): Promise<{
+  address: string;
+  network?: string;
+}> {
+  const sdk = getVeilConnectGlobal();
+  if (!sdk) {
+    return Promise.reject(
+      new Error(
+        'Veil Connect script is still loading or blocked by an ad blocker. Please try again, or paste your Veil C... address below.'
+      )
+    );
+  }
+  const client = sdk.init({ app: appId });
+  return client.connect();
 }

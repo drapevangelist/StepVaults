@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { Networks } from '@stellar/stellar-sdk';
 import { useInvisibleWallet } from 'invisible-wallet-sdk';
 import {
   ActivitySession,
@@ -40,12 +41,16 @@ import {
   signOutGoogleHealth,
 } from './lib/googleHealth';
 import {
-  fetchFreighterPublicKey,
-  fetchHorizonXlmBalance,
+  clearVeilStoredKeys,
+  connectWithVeilApp,
+  fetchFreighterConnection,
+  fetchMainnetBalances,
   formatShortStellarAddress,
-  fundEphemeralTestnetSigner,
-  getVeilConfig,
+  getMainnetVeilStorageAdapter,
+  getStoredMainnetCredentialId,
+  getVeilMainnetConfig,
   isValidStellarContractOrAccount,
+  verifyMainnetContractExists,
 } from './lib/veilWallet';
 import { calculateVaultSettlement } from './lib/vaultSettlement';
 import {
@@ -77,16 +82,22 @@ function generateProofHash(): string {
 function formatWebAuthnOrVeilError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  if (lower.includes('blocked')) {
+    return 'Browser blocked the Veil sign-in popup. Allow popups for this site or verify your C... Mainnet address directly.';
+  }
+  if (lower.includes('cancelled') || lower.includes('closed')) {
+    return 'Veil sign-in window was closed before completing connection.';
+  }
   if (
     lower.includes('notallowederror') ||
     lower.includes('not allowed') ||
     lower.includes('permissions policy') ||
     lower.includes('publickey-credentials')
   ) {
-    return 'Passkey prompt was cancelled or blocked by the embedded iframe policy. You can open the app in its own browser tab for WebAuthn passkeys, or verify an existing Veil C... address below.';
+    return 'Passkey prompt was cancelled or blocked by the embedded iframe policy. Use "Sign in with Veil App", open the app in its own browser tab, or verify your C... Mainnet address below.';
   }
   if (lower.includes('no wallet found') || lower.includes('not yet deployed')) {
-    return 'No deployed Veil passkey wallet was found in this browser yet. Click "Create Passkey" to register a new Veil smart wallet or verify an existing C... address.';
+    return 'No deployed Veil Mainnet wallet was found on this device. Click "Sign in with Veil App" to link your existing Veil wallet, or verify your C... address below.';
   }
   return msg;
 }
@@ -125,16 +136,24 @@ export default function App() {
     [vaults]
   );
 
-  const veilNetworkConfig = useMemo(() => getVeilConfig(wallet.network), [wallet.network]);
+  const userDisconnectedRef = useRef<boolean>(false);
+  const veilNetworkConfig = useMemo(() => getVeilMainnetConfig(), []);
+  const veilMainnetStorage = useMemo(() => getMainnetVeilStorageAdapter(), []);
   const veilSdk = useInvisibleWallet({
     factoryAddress: veilNetworkConfig.factoryAddress,
     rpcUrl: veilNetworkConfig.rpcUrl,
     networkPassphrase: veilNetworkConfig.networkPassphrase,
+    storage: veilMainnetStorage,
   });
 
-  // Restore Veil SDK hydrated address if present in localStorage
+  // Restore Veil SDK hydrated Mainnet address if present and user hasn't disconnected
   useEffect(() => {
-    if (veilSdk.address && !wallet.connected && wallet.provider === 'veil') {
+    if (
+      !userDisconnectedRef.current &&
+      veilSdk.address &&
+      !wallet.connected &&
+      wallet.provider === 'veil'
+    ) {
       const addr = veilSdk.address;
       setWallet((prev) => ({
         ...prev,
@@ -143,8 +162,12 @@ export default function App() {
         connected: true,
         isRealSession: true,
         isDeployed: veilSdk.isDeployed,
-        authMethodLabel: veilSdk.isDeployed ? 'Veil Smart Wallet' : 'Veil Passkey (Un-deployed)',
+        connectionMode: 'veil-passkey',
+        authMethodLabel: veilSdk.isDeployed
+          ? 'Veil Mainnet Wallet'
+          : 'Veil Passkey (Un-deployed)',
       }));
+      void syncMainnetBalances(addr);
     }
   }, [veilSdk.address, veilSdk.isDeployed, wallet.connected, wallet.provider]);
 
@@ -191,24 +214,19 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeView]);
 
-  const syncVeilOnChainBalance = async (contractAddress: string) => {
+  const syncMainnetBalances = async (address: string) => {
     try {
-      const bal = await veilSdk.getBalance();
-      const xlm = Number(bal.amount) / 10_000_000;
-      if (!Number.isNaN(xlm)) {
-        setWallet((prev) => ({ ...prev, xlmBalance: xlm }));
+      const bal = await fetchMainnetBalances(address);
+      if (bal.exists) {
+        setWallet((prev) => ({
+          ...prev,
+          xlmBalance: bal.xlm,
+          usdcBalance: bal.usdc,
+          isDeployed: true,
+        }));
       }
     } catch {
-      // Unfunded or counterfactual contract may return zero/error until funded
-      if (contractAddress.startsWith('G')) {
-        const horizonBal = await fetchHorizonXlmBalance(
-          contractAddress,
-          veilNetworkConfig.horizonUrl
-        ).catch(() => null);
-        if (horizonBal !== null) {
-          setWallet((prev) => ({ ...prev, xlmBalance: horizonBal }));
-        }
-      }
+      // Keep previous display balance if public RPC temporarily rate-limits
     }
   };
 
@@ -218,7 +236,7 @@ export default function App() {
       ...prev,
       provider,
       authMethodLabel:
-        provider === 'veil' ? 'Veil Passkey Ready' : `${prev.sep10Signer} Ready`,
+        provider === 'veil' ? 'Veil Mainnet Ready' : `${prev.sep10Signer} Ready`,
     }));
   };
 
@@ -232,40 +250,118 @@ export default function App() {
     }));
   };
 
+  // Synchronous popup trigger inside click gesture for existing app.useveilapp.xyz Mainnet wallets
+  const handleVeilAppConnect = () => {
+    setVeilError(null);
+    userDisconnectedRef.current = false;
+    let connectPromise: Promise<{ address: string; network?: string }>;
+    try {
+      connectPromise = connectWithVeilApp();
+    } catch (err) {
+      setVeilError(formatWebAuthnOrVeilError(err));
+      return;
+    }
+
+    setVeilPending(true);
+    connectPromise
+      .then(async (res) => {
+        const addr = res?.address?.trim();
+        if (!addr || !isValidStellarContractOrAccount(addr)) {
+          setVeilError('Veil returned an invalid Stellar address. Please try again.');
+          return;
+        }
+        const netLower = (res.network ?? '').toLowerCase();
+        if (netLower.includes('test')) {
+          setVeilError(
+            'Your Veil session returned a Testnet wallet. Switch Veil to Stellar Mainnet and reconnect.'
+          );
+          return;
+        }
+
+        const bal = await fetchMainnetBalances(addr).catch(() => ({
+          xlm: 0,
+          usdc: 0,
+          exists: true,
+        }));
+
+        setWallet((prev) => ({
+          ...prev,
+          provider: 'veil',
+          address: formatShortStellarAddress(addr),
+          fullAddress: addr,
+          xlmBalance: bal.xlm,
+          usdcBalance: bal.usdc,
+          connected: true,
+          isRealSession: true,
+          isDeployed: bal.exists,
+          connectionMode: 'veil-connect',
+          authMethodLabel: 'Veil App (Mainnet)',
+        }));
+
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Veil Mainnet Wallet Connected',
+            detail: `Connected ${formatShortStellarAddress(addr)} via Veil App (${bal.usdc.toFixed(
+              2
+            )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
+            timestamp: 'Just now',
+            read: false,
+            kind: 'vault',
+          },
+          ...prev,
+        ]);
+      })
+      .catch((err) => {
+        setVeilError(formatWebAuthnOrVeilError(err));
+      })
+      .finally(() => {
+        setVeilPending(false);
+      });
+  };
+
   const handleVeilSignIn = async () => {
     setVeilError(null);
+    userDisconnectedRef.current = false;
     setVeilPending(true);
     try {
-      const storedCredentialId = localStorage.getItem('invisible_wallet_key_id') ?? undefined;
+      const storedCredentialId = getStoredMainnetCredentialId();
       const result = await veilSdk.login(
         storedCredentialId ? { credentialId: storedCredentialId } : undefined
       );
       if (!result?.walletAddress) {
         setVeilError(
           veilSdk.error ||
-            'No deployed Veil passkey wallet found on this device yet. Click "Create Passkey" to register a new Veil wallet.'
+            'No deployed Veil Mainnet passkey wallet found on this device. Click "Sign in with Veil App" to link your existing wallet or verify its C... address.'
         );
         return;
       }
 
       const addr = result.walletAddress;
+      const bal = await fetchMainnetBalances(addr).catch(() => ({
+        xlm: 0,
+        usdc: 0,
+        exists: true,
+      }));
       setWallet((prev) => ({
         ...prev,
         provider: 'veil',
         address: formatShortStellarAddress(addr),
         fullAddress: addr,
+        xlmBalance: bal.xlm,
+        usdcBalance: bal.usdc,
         connected: true,
         isRealSession: true,
         isDeployed: true,
-        authMethodLabel: 'Veil Passkey Verified',
+        connectionMode: 'veil-passkey',
+        authMethodLabel: 'Veil Passkey (Mainnet)',
       }));
-      await syncVeilOnChainBalance(addr);
 
       setNotifications((prev) => [
         {
           id: `notif-${Date.now()}`,
-          title: 'Veil Smart Wallet Connected',
-          detail: `Signed in via Veil (${formatShortStellarAddress(addr)}) on ${wallet.network}.`,
+          title: 'Veil Passkey Verified',
+          detail: `Signed in via Mainnet passkey (${formatShortStellarAddress(addr)}).`,
           timestamp: 'Just now',
           read: false,
           kind: 'vault',
@@ -281,11 +377,19 @@ export default function App() {
 
   const handleVeilRegister = async (username: string) => {
     setVeilError(null);
+    userDisconnectedRef.current = false;
     setVeilPending(true);
     try {
-      const cleanName = username.trim() || 'StepVault Athlete';
+      const cleanName = username.trim() || 'StepVault Walker';
       const reg = await veilSdk.register(cleanName);
       const addr = reg.walletAddress;
+
+      // Check if this deterministic Mainnet address is already deployed on-chain
+      const bal = await fetchMainnetBalances(addr).catch(() => ({
+        xlm: 0,
+        usdc: 0,
+        exists: false,
+      }));
 
       setWallet((prev) => ({
         ...prev,
@@ -294,53 +398,20 @@ export default function App() {
         fullAddress: addr,
         connected: true,
         isRealSession: true,
-        isDeployed: false,
-        xlmBalance: 0,
-        authMethodLabel: 'Veil Passkey Created',
+        isDeployed: bal.exists,
+        xlmBalance: bal.xlm,
+        usdcBalance: bal.usdc,
+        connectionMode: 'veil-passkey',
+        authMethodLabel: bal.exists
+          ? 'Veil Passkey (Mainnet)'
+          : 'Mainnet Passkey Created',
       }));
 
       setNotifications((prev) => [
         {
           id: `notif-${Date.now()}`,
-          title: 'Veil Passkey Registered',
-          detail: `Deterministic Soroban wallet ${formatShortStellarAddress(addr)} derived via WebAuthn.`,
-          timestamp: 'Just now',
-          read: false,
-          kind: 'vault',
-        },
-        ...prev,
-      ]);
-    } catch (err) {
-      setVeilError(formatWebAuthnOrVeilError(err));
-    } finally {
-      setVeilPending(false);
-    }
-  };
-
-  const handleVeilDeploy = async () => {
-    setVeilError(null);
-    setVeilPending(true);
-    try {
-      const feePayer = await fundEphemeralTestnetSigner();
-      const deployRes = await veilSdk.deploy(feePayer.secret());
-      const addr = deployRes.walletAddress;
-
-      setWallet((prev) => ({
-        ...prev,
-        address: formatShortStellarAddress(addr),
-        fullAddress: addr,
-        connected: true,
-        isRealSession: true,
-        isDeployed: true,
-        authMethodLabel: 'Veil Deployed on Testnet',
-      }));
-      await syncVeilOnChainBalance(addr);
-
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: 'Veil Contract Deployed',
-          detail: `Smart wallet ${formatShortStellarAddress(addr)} is now live on Soroban Testnet.`,
+          title: 'Veil Mainnet Passkey Created',
+          detail: `Derived deterministic Mainnet wallet ${formatShortStellarAddress(addr)}.`,
           timestamp: 'Just now',
           read: false,
           kind: 'vault',
@@ -356,37 +427,53 @@ export default function App() {
 
   const handleVeilConnectAddress = async (rawAddress: string) => {
     setVeilError(null);
+    userDisconnectedRef.current = false;
     const trimmed = rawAddress.trim();
     if (!isValidStellarContractOrAccount(trimmed)) {
-      setVeilError('Please enter a valid Stellar contract (C...) or account (G...) address.');
+      setVeilError('Please enter a valid Stellar Mainnet contract (C...) or account (G...) address.');
       return;
     }
     setVeilPending(true);
     try {
       if (trimmed.startsWith('C')) {
-        const res = await veilSdk.login({ walletAddress: trimmed });
-        if (!res?.walletAddress) {
+        const exists = await verifyMainnetContractExists(trimmed);
+        if (!exists) {
           setVeilError(
-            veilSdk.error ||
-              'That C... contract was not found on Soroban Testnet. Verify the address or deploy a new Veil wallet.'
+            'That C... contract was not found on Stellar Mainnet. Confirm your wallet is deployed on Mainnet.'
           );
           return;
         }
+        const bal = await fetchMainnetBalances(trimmed);
         setWallet((prev) => ({
           ...prev,
           provider: 'veil',
           address: formatShortStellarAddress(trimmed),
           fullAddress: trimmed,
+          xlmBalance: bal.xlm,
+          usdcBalance: bal.usdc,
           connected: true,
-          isRealSession: false,
+          isRealSession: true,
           isDeployed: true,
-          authMethodLabel: 'Veil Contract Verified',
+          connectionMode: 'address',
+          authMethodLabel: 'Veil Contract (Mainnet)',
         }));
-        await syncVeilOnChainBalance(trimmed);
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Mainnet Contract Verified',
+            detail: `Verified ${formatShortStellarAddress(trimmed)} on Stellar Mainnet (${bal.usdc.toFixed(
+              2
+            )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
+            timestamp: 'Just now',
+            read: false,
+            kind: 'vault',
+          },
+          ...prev,
+        ]);
       } else {
-        const bal = await fetchHorizonXlmBalance(trimmed, veilNetworkConfig.horizonUrl);
-        if (bal === null) {
-          setVeilError('Account not found on Stellar Testnet Horizon.');
+        const bal = await fetchMainnetBalances(trimmed);
+        if (!bal.exists) {
+          setVeilError('Account not found or unfunded on Stellar Mainnet Horizon.');
           return;
         }
         setWallet((prev) => ({
@@ -394,11 +481,13 @@ export default function App() {
           provider: 'sep10',
           address: formatShortStellarAddress(trimmed),
           fullAddress: trimmed,
-          xlmBalance: bal,
+          xlmBalance: bal.xlm,
+          usdcBalance: bal.usdc,
           connected: true,
           isRealSession: true,
           isDeployed: true,
-          authMethodLabel: 'Stellar Horizon Verified',
+          connectionMode: 'address',
+          authMethodLabel: 'Stellar Account (Mainnet)',
         }));
       }
     } catch (err) {
@@ -432,20 +521,32 @@ export default function App() {
 
   const handleConnectFreighter = async () => {
     setVeilError(null);
+    userDisconnectedRef.current = false;
     setVeilPending(true);
     try {
-      const publicKey = await fetchFreighterPublicKey();
-      const bal = await fetchHorizonXlmBalance(publicKey, veilNetworkConfig.horizonUrl);
+      const { publicKey, networkPassphrase, networkName } = await fetchFreighterConnection();
+      if (
+        (networkPassphrase && networkPassphrase !== Networks.PUBLIC) ||
+        (networkName && networkName.toLowerCase().includes('test'))
+      ) {
+        setVeilError(
+          'Freighter is currently set to Testnet. Switch Freighter to Stellar Mainnet (PUBLIC) and reconnect.'
+        );
+        return;
+      }
+      const bal = await fetchMainnetBalances(publicKey);
       setWallet((prev) => ({
         ...prev,
         provider: 'sep10',
         address: formatShortStellarAddress(publicKey),
         fullAddress: publicKey,
-        xlmBalance: bal ?? 0,
+        xlmBalance: bal.xlm,
+        usdcBalance: bal.usdc,
         connected: true,
         isRealSession: true,
-        isDeployed: true,
-        authMethodLabel: wallet.sep10Signer,
+        isDeployed: bal.exists,
+        connectionMode: 'sep10',
+        authMethodLabel: `${wallet.sep10Signer} (Mainnet)`,
       }));
     } catch (err) {
       setVeilError(err instanceof Error ? err.message : String(err));
@@ -455,19 +556,13 @@ export default function App() {
   };
 
   const handleDisconnectWallet = () => {
+    userDisconnectedRef.current = true;
     setVeilError(null);
-    try {
-      localStorage.removeItem('invisible_wallet_address');
-      localStorage.removeItem('invisible_wallet_key_id');
-      localStorage.removeItem('invisible_wallet_public_key');
-    } catch {
-      // ignore storage issues
-    }
+    clearVeilStoredKeys();
     setWallet((prev) => ({
       ...INITIAL_WALLET_STATE,
-      network: prev.network,
       provider: prev.provider,
-      usdcBalance: prev.usdcBalance,
+      sep10Signer: prev.sep10Signer,
     }));
   };
 
@@ -1155,7 +1250,6 @@ export default function App() {
             onToggleAutoAttest={() =>
               setHealth((prev) => ({ ...prev, autoAttestEnabled: !prev.autoAttestEnabled }))
             }
-            onSwitchNetwork={(network) => setWallet((prev) => ({ ...prev, network }))}
             onOpenWalletModal={() => setWalletModalOpen(true)}
             onResetDemo={handleResetDemo}
           />
@@ -1173,9 +1267,9 @@ export default function App() {
         veilError={veilError}
         onSelectWalletProvider={handleSelectWalletProvider}
         onSelectSep10Signer={handleSelectSep10Signer}
+        onVeilAppConnect={handleVeilAppConnect}
         onVeilSignIn={handleVeilSignIn}
         onVeilRegister={handleVeilRegister}
-        onVeilDeploy={handleVeilDeploy}
         onVeilConnectAddress={handleVeilConnectAddress}
         onVeilVerifySignature={handleVeilVerifySignature}
         onDisconnectWallet={handleDisconnectWallet}

@@ -93,8 +93,9 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
               <span>{vault.visibility === 'friends' ? 'Friends & Invite' : 'Open Community'}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                ${settlement.depositPerPlayerUsdc.toFixed(2)} Deposit ÷ {settlement.durationDays} Days = $
-                {settlement.dailySliceUsdc.toFixed(2)} / day
+                {vault.stakeAsset === 'XLM'
+                  ? `${usdcToXlm(settlement.depositPerPlayerUsdc, xlmPriceUsd).toFixed(2)} XLM (~$${settlement.depositPerPlayerUsdc.toFixed(2)}) ÷ ${settlement.durationDays} Days = ${usdcToXlm(settlement.dailySliceUsdc, xlmPriceUsd).toFixed(2)} XLM / day`
+                  : `$${settlement.depositPerPlayerUsdc.toFixed(2)} Deposit ÷ ${settlement.durationDays} Days = $${settlement.dailySliceUsdc.toFixed(2)} / day`}
               </span>
             </div>
             <h2
@@ -376,7 +377,10 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                   {/* Payout Readout */}
                   <div className="text-left md:text-right shrink-0 tabular-nums">
                     <div className="text-[14px] font-semibold text-on-surface">
-                      Payout: ${item.totalPayoutUsdc.toFixed(2)}
+                      Payout:{' '}
+                      {vault.stakeAsset === 'XLM'
+                        ? `${usdcToXlm(item.totalPayoutUsdc, xlmPriceUsd).toFixed(2)} XLM`
+                        : `$${item.totalPayoutUsdc.toFixed(2)}`}
                     </div>
                     <div
                       className={`text-[12px] ${
@@ -386,7 +390,9 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                       }`}
                     >
                       {item.daysMissed === 0
-                        ? `+$${item.winnerBonusUsdc.toFixed(2)} winner share`
+                        ? vault.stakeAsset === 'XLM'
+                          ? `+${usdcToXlm(item.winnerBonusUsdc, xlmPriceUsd).toFixed(2)} XLM winner share`
+                          : `+$${item.winnerBonusUsdc.toFixed(2)} winner share`
                         : `$${item.returnedPrincipalUsdc.toFixed(2)} back · $${item.forfeitedUsdc.toFixed(2)} lost`}
                     </div>
                   </div>

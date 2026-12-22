@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   HealthSyncState,
   Sep10SignerName,
@@ -15,9 +15,9 @@ interface WalletHealthModalProps {
   veilError: string | null;
   onSelectWalletProvider: (provider: WalletProviderId) => void;
   onSelectSep10Signer: (signer: Sep10SignerName) => void;
+  onVeilAppConnect: () => void;
   onVeilSignIn: () => Promise<void>;
   onVeilRegister: (username: string) => Promise<void>;
-  onVeilDeploy: () => Promise<void>;
   onVeilConnectAddress: (address: string) => Promise<void>;
   onVeilVerifySignature: () => Promise<string | null>;
   onDisconnectWallet: () => void;
@@ -43,9 +43,9 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
   veilError,
   onSelectWalletProvider,
   onSelectSep10Signer,
+  onVeilAppConnect,
   onVeilSignIn,
   onVeilRegister,
-  onVeilDeploy,
   onVeilConnectAddress,
   onVeilVerifySignature,
   onDisconnectWallet,
@@ -56,10 +56,17 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
   onDisconnectGoogleHealth,
 }) => {
   const [signerMenuOpen, setSignerMenuOpen] = useState(false);
+  const [showPasskeyTools, setShowPasskeyTools] = useState(false);
   const [showAddressInput, setShowAddressInput] = useState(false);
   const [manualAddress, setManualAddress] = useState('');
-  const [veilUsername, setVeilUsername] = useState('elena.stepvault');
+  const [veilUsername, setVeilUsername] = useState('stepvault.walker');
   const [passkeySignStatus, setPasskeySignStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (health.userEmail) {
+      setVeilUsername(health.userEmail.split('@')[0] || 'stepvault.walker');
+    }
+  }, [health.userEmail]);
 
   if (!isOpen) return null;
 
@@ -67,6 +74,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
     e.preventDefault();
     if (!manualAddress.trim()) return;
     await onVeilConnectAddress(manualAddress.trim());
+    setManualAddress('');
     setShowAddressInput(false);
   };
 
@@ -102,7 +110,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                 Connect Wallet &amp; Health Stream
               </h1>
               <p className="text-[15px] leading-[24px] text-on-surface-variant">
-                Sign in with your Veil passkey wallet and Google Health telemetry to join USDC &amp;
+                Sign in with your Veil Mainnet wallet and Google Health telemetry to join USDC &amp;
                 XLM milestone vaults.
               </p>
             </div>
@@ -119,7 +127,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
 
         {/* 2. Two-Column Stepper Layout */}
         <div className="px-6 sm:px-10 py-6 bg-surface-container-low grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Section 1: Stellar Wallet (Veil SDK / SEP-10) */}
+          {/* Section 1: Stellar Mainnet Wallet (Veil Connect / Passkey / SEP-10) */}
           <section className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col justify-between gap-4">
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between gap-2">
@@ -132,7 +140,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                   </h2>
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-bold tracking-[0.04em] whitespace-nowrap shrink-0">
-                  {wallet.network === 'Stellar Testnet' ? 'Testnet Ready' : 'Mainnet Preview'}
+                  Stellar Mainnet
                 </span>
               </div>
 
@@ -166,11 +174,11 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                           Veil Connect
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary text-[11px] font-bold tracking-[0.04em] whitespace-nowrap">
-                          Recommended
+                          Mainnet
                         </span>
                       </div>
                       <span className="text-[13px] leading-[18px] text-on-surface-variant">
-                        Passkey Soroban smart wallet (WebAuthn)
+                        Existing Veil App wallet or passkey signer
                       </span>
                     </div>
                   </div>
@@ -206,7 +214,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                     </div>
                     <div className="flex flex-col">
                       <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface">
-                        SEP-10 Standard Wallet
+                        Standard Stellar Wallet
                       </span>
                       <span className="text-[13px] leading-[18px] text-on-surface-variant">
                         Freighter, Albedo, or hardware signer
@@ -225,57 +233,88 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                 </button>
               </div>
 
-              {/* Veil Passkey Actions */}
+              {/* Veil Mainnet Actions */}
               {wallet.provider === 'veil' && (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2.5">
                   {!wallet.connected ? (
                     <>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={veilUsername}
-                          onChange={(e) => setVeilUsername(e.target.value)}
-                          placeholder="Passkey label (e.g. elena)"
-                          aria-label="Veil passkey label"
-                          className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-surface-container-low text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-2 focus:outline-primary"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      {/* Primary: Official Veil Connect popup for existing app.useveilapp.xyz wallets */}
+                      <button
+                        type="button"
+                        disabled={veilPending}
+                        onClick={onVeilAppConnect}
+                        className="w-full py-3 px-4 rounded-full bg-primary text-on-primary text-[14px] font-semibold hover:opacity-95 disabled:opacity-60 transition-all flex items-center justify-center gap-2 whitespace-nowrap shadow-sm"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {veilPending ? 'sync' : 'open_in_new'}
+                        </span>
+                        <span>{veilPending ? 'Connecting...' : 'Sign in with Veil App'}</span>
+                      </button>
+
+                      {/* Secondary Toggles */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
                         <button
                           type="button"
-                          disabled={veilPending}
-                          onClick={onVeilSignIn}
-                          className="py-2.5 px-4 rounded-full bg-primary text-on-primary text-[13px] font-semibold hover:opacity-95 disabled:opacity-60 transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          onClick={() => {
+                            setShowPasskeyTools((prev) => !prev);
+                            setShowAddressInput(false);
+                          }}
+                          className="text-[12px] font-semibold text-primary hover:underline"
                         >
-                          <span className="material-symbols-outlined text-[17px]">
-                            {veilPending ? 'sync' : 'passkey'}
-                          </span>
-                          <span>{veilPending ? 'Working...' : 'Sign in with Veil'}</span>
+                          {showPasskeyTools ? 'Hide passkey options' : 'Use device passkey'}
                         </button>
                         <button
                           type="button"
-                          disabled={veilPending}
-                          onClick={() => onVeilRegister(veilUsername)}
-                          className="py-2.5 px-4 rounded-full bg-primary-fixed text-on-primary-fixed text-[13px] font-semibold hover:bg-primary-fixed-dim disabled:opacity-60 transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          onClick={() => {
+                            setShowAddressInput((prev) => !prev);
+                            setShowPasskeyTools(false);
+                          }}
+                          className="text-[12px] font-semibold text-primary hover:underline"
                         >
-                          <span className="material-symbols-outlined text-[17px]">add_circle</span>
-                          <span>Create Passkey</span>
+                          {showAddressInput ? 'Hide address input' : 'Verify C... / G... address'}
                         </button>
                       </div>
+
+                      {showPasskeyTools && (
+                        <div className="bg-surface-container-low rounded-2xl p-3 flex flex-col gap-2">
+                          <input
+                            type="text"
+                            value={veilUsername}
+                            onChange={(e) => setVeilUsername(e.target.value)}
+                            placeholder="Passkey label (e.g. alex)"
+                            aria-label="Veil passkey label"
+                            className="w-full px-3.5 py-2 rounded-full bg-surface-container-lowest text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-2 focus:outline-primary"
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={veilPending}
+                              onClick={onVeilSignIn}
+                              className="py-2 px-3 rounded-full bg-primary-container text-on-primary text-[12px] font-semibold hover:opacity-95 disabled:opacity-60 transition-all whitespace-nowrap"
+                            >
+                              Passkey Sign In
+                            </button>
+                            <button
+                              type="button"
+                              disabled={veilPending}
+                              onClick={() => onVeilRegister(veilUsername)}
+                              className="py-2 px-3 rounded-full bg-primary-fixed text-on-primary-fixed text-[12px] font-semibold hover:bg-primary-fixed-dim disabled:opacity-60 transition-all whitespace-nowrap"
+                            >
+                              Create Passkey
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-on-surface-variant leading-snug">
+                            Passkeys created here derive a Stellar Mainnet address. To connect a
+                            wallet created on <span className="font-semibold">app.useveilapp.xyz</span>,
+                            use <span className="font-semibold">Sign in with Veil App</span> or
+                            verify its <span className="font-mono-num">C...</span> address.
+                          </p>
+                        </div>
+                      )}
                     </>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
-                      {!wallet.isDeployed && (
-                        <button
-                          type="button"
-                          disabled={veilPending}
-                          onClick={onVeilDeploy}
-                          className="flex-1 py-2 px-4 rounded-full bg-secondary-container text-on-secondary text-[13px] font-semibold hover:opacity-90 disabled:opacity-60 transition-all whitespace-nowrap"
-                        >
-                          {veilPending ? 'Deploying Contract...' : 'Deploy on Soroban Testnet'}
-                        </button>
-                      )}
-                      {wallet.isRealSession && (
+                      {wallet.connectionMode === 'veil-passkey' && (
                         <button
                           type="button"
                           disabled={veilPending}
@@ -284,6 +323,16 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                         >
                           Verify Passkey
                         </button>
+                      )}
+                      {!wallet.isDeployed && (
+                        <a
+                          href="https://app.useveilapp.xyz"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="py-2 px-3.5 rounded-full bg-secondary-container text-on-secondary text-[12px] font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                        >
+                          Deploy in Veil App
+                        </a>
                       )}
                       <button
                         type="button"
@@ -298,32 +347,19 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                     </div>
                   )}
 
-                  {/* Existing Veil C... / G... Address Fallback */}
-                  <div className="flex items-center justify-between pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowAddressInput((prev) => !prev)}
-                      className="text-[12px] font-semibold text-primary hover:underline"
-                    >
-                      {showAddressInput
-                        ? 'Hide address input'
-                        : 'Or verify existing Veil C... address'}
-                    </button>
-                  </div>
-
-                  {showAddressInput && (
+                  {showAddressInput && !wallet.connected && (
                     <form onSubmit={handleAddressSubmit} className="flex items-center gap-2">
                       <input
                         type="text"
                         value={manualAddress}
                         onChange={(e) => setManualAddress(e.target.value)}
-                        placeholder="CA... or G... Stellar address"
+                        placeholder="CC... or G... Mainnet address"
                         className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-surface-container-low font-mono-num text-[12px] text-on-surface focus:outline-2 focus:outline-primary"
                       />
                       <button
                         type="submit"
                         disabled={veilPending}
-                        className="px-3.5 py-2 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0"
+                        className="px-3.5 py-2 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0 disabled:opacity-60"
                       >
                         Verify
                       </button>
@@ -393,7 +429,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                   </div>
                   <span className="text-[13px] leading-[18px] text-on-surface-variant tabular-nums truncate">
                     {wallet.connected
-                      ? `${wallet.xlmBalance.toFixed(2)} XLM · ${wallet.authMethodLabel}`
+                      ? `${wallet.usdcBalance.toFixed(2)} USDC · ${wallet.xlmBalance.toFixed(2)} XLM`
                       : wallet.authMethodLabel}
                   </span>
                 </div>
@@ -420,7 +456,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                         : 'hover:bg-surface-container-low text-on-surface'
                     }`}
                   >
-                    <span>Veil Passkey Smart Wallet</span>
+                    <span>Veil Smart Wallet (Mainnet)</span>
                     <span className="text-[11px] text-primary">Soroban</span>
                   </button>
                   {SEP10_SIGNERS.map((signer) => (
@@ -439,7 +475,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                       }`}
                     >
                       <span>{signer}</span>
-                      <span className="text-[11px] text-on-surface-variant">SEP-10</span>
+                      <span className="text-[11px] text-on-surface-variant">Mainnet</span>
                     </button>
                   ))}
                 </div>
@@ -613,7 +649,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
             </span>
             <p className="text-[13px] leading-[18px]">
               Your raw health data stays private. Only cryptographic step attestations are verified
-              on-chain.
+              on Stellar Mainnet.
             </p>
           </div>
           <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end">

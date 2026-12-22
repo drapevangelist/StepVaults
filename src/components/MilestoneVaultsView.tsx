@@ -440,9 +440,11 @@ export const MilestoneVaultsView: React.FC<MilestoneVaultsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenStake(vault)}
-                        className="px-4 py-2 rounded-full bg-primary text-on-primary text-[12px] font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+                        className="px-4 py-2 rounded-full bg-primary text-on-primary text-[12px] font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 tabular-nums"
                       >
-                        Join ${vault.depositUsdc}
+                        {isXlm
+                          ? `Join ${usdcToXlm(vault.depositUsdc, xlmPriceUsd).toFixed(1)} XLM`
+                          : `Join $${vault.depositUsdc}`}
                       </button>
                     )}
 

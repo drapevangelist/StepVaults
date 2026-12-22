@@ -54,12 +54,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const avgDailyDistance = weeklyDistance / Math.max(1, weeklyCadence.length);
 
   const primaryVault =
-    vaults.find((v) => v.id === 'vault-five-day-friend') ?? activeVaults[0] ?? vaults[0];
-  const primarySettlement = calculateVaultSettlement(primaryVault);
-  const primaryVaultPct = Math.min(
-    100,
-    Math.round((primaryVault.currentSteps / primaryVault.targetSteps) * 100)
-  );
+    vaults.find((v) => v.id === 'vault-five-day-friend') ?? activeVaults[0] ?? vaults[0] ?? null;
+  const primarySettlement = primaryVault ? calculateVaultSettlement(primaryVault) : null;
+  const primaryVaultPct = primaryVault
+    ? Math.min(100, Math.round((primaryVault.currentSteps / Math.max(1, primaryVault.targetSteps)) * 100))
+    : 0;
 
   const goalPct = Math.min(100, Math.round((dailySteps / Math.max(1, dailyStepGoal)) * 100));
   const stepsRemaining = Math.max(0, dailyStepGoal - dailySteps);
@@ -227,56 +226,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Bottom Row: Bento Grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {/* Flagship Friend Daily-Split Challenge */}
-            <div
-              onClick={() => {
-                if (blurred) return;
-                if (onInspectVault) {
-                  onInspectVault(primaryVault);
-                } else {
-                  onNavigate('milestone-vaults');
-                }
-              }}
-              role={blurred ? undefined : 'button'}
-              tabIndex={blurred ? undefined : 0}
-              onKeyDown={(e) => {
-                if (!blurred && (e.key === 'Enter' || e.key === ' ')) {
-                  e.preventDefault();
+            {primaryVault && primarySettlement && (
+              <div
+                onClick={() => {
+                  if (blurred) return;
                   if (onInspectVault) {
                     onInspectVault(primaryVault);
                   } else {
                     onNavigate('milestone-vaults');
                   }
-                }
-              }}
-              className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex items-center justify-between gap-4 cursor-pointer hover:shadow-md transition-shadow"
-            >
-              <div className="flex flex-col gap-2.5 min-w-0 flex-1 h-full">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface truncate">
-                    {primaryVault.title}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[11px] font-bold tracking-[0.04em] whitespace-nowrap shrink-0 tabular-nums">
-                    Day {primaryVault.currentDay}/{primaryVault.durationDays}
-                  </span>
+                }}
+                role={blurred ? undefined : 'button'}
+                tabIndex={blurred ? undefined : 0}
+                onKeyDown={(e) => {
+                  if (!blurred && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    if (onInspectVault) {
+                      onInspectVault(primaryVault);
+                    } else {
+                      onNavigate('milestone-vaults');
+                    }
+                  }
+                }}
+                className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex items-center justify-between gap-4 cursor-pointer hover:shadow-md transition-shadow"
+              >
+                <div className="flex flex-col gap-2.5 min-w-0 flex-1 h-full">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface truncate">
+                      {primaryVault.title}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[11px] font-bold tracking-[0.04em] whitespace-nowrap shrink-0 tabular-nums">
+                      Day {primaryVault.currentDay}/{primaryVault.durationDays}
+                    </span>
+                  </div>
+                  <p className="text-[13px] leading-[18px] text-on-surface-variant tabular-nums">
+                    ${primarySettlement.dailySliceUsdc.toFixed(2)}/day · {primaryVault.roster.length}{' '}
+                    players · +${primarySettlement.bonusPerWinnerUsdc.toFixed(2)} est. bonus
+                  </p>
+                  <div className="w-full h-2.5 bg-surface-container-high rounded-full overflow-hidden mt-auto">
+                    <div
+                      className="h-full bg-primary-container rounded-full transition-all duration-500"
+                      style={{ width: `${primaryVaultPct}%` }}
+                    />
+                  </div>
                 </div>
-                <p className="text-[13px] leading-[18px] text-on-surface-variant tabular-nums">
-                  ${primarySettlement.dailySliceUsdc.toFixed(2)}/day · {primaryVault.roster.length}{' '}
-                  players · +${primarySettlement.bonusPerWinnerUsdc.toFixed(2)} est. bonus
-                </p>
-                <div className="w-full h-2.5 bg-surface-container-high rounded-full overflow-hidden mt-auto">
-                  <div
-                    className="h-full bg-primary-container rounded-full transition-all duration-500"
-                    style={{ width: `${primaryVaultPct}%` }}
-                  />
-                </div>
+                <SafeVaultGraphic
+                  vault={primaryVault}
+                  size="compact"
+                  showLabel={true}
+                  className="shrink-0"
+                />
               </div>
-              <SafeVaultGraphic
-                vault={primaryVault}
-                size="compact"
-                showLabel={true}
-                className="shrink-0"
-              />
-            </div>
+            )}
 
             {/* Weekly Cadence */}
             <div className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-3">
@@ -358,7 +359,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       Telemetry &amp; Escrow Readiness
                     </h3>
                     <p className="text-[13px] text-on-surface-variant mt-0.5">
-                      {wallet.network} · {wallet.provider === 'veil' ? 'Veil Passkey' : wallet.sep10Signer}
+                      {wallet.network} · {wallet.provider === 'veil' ? wallet.authMethodLabel : wallet.sep10Signer}
                     </p>
                   </div>
                   <button

@@ -31,6 +31,9 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
   const [title, setTitle] = useState('5-Day Simple Stride Club');
   const [stakeAsset, setStakeAsset] = useState<StakeAsset>('XLM');
   const [depositUsdc, setDepositUsdc] = useState<number>(5);
+  const [depositInputStr, setDepositInputStr] = useState<string>(() =>
+    String(usdcToXlm(5, xlmPriceUsd))
+  );
   const [durationDays, setDurationDays] = useState<number>(5);
   const [dailyStepTarget, setDailyStepTarget] = useState<number>(3000);
   const [visibility, setVisibility] = useState<'friends' | 'public'>('friends');
@@ -38,8 +41,9 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
   if (!isOpen) return null;
 
   const safeDepositUsd = Number.isFinite(depositUsdc) && depositUsdc > 0 ? depositUsdc : 0;
+  const safeDuration = Math.max(2, Math.min(60, Math.round(durationDays || 2)));
   const xlmEquivalent = usdcToXlm(safeDepositUsd, xlmPriceUsd);
-  const dailySliceUsd = safeDepositUsd / Math.max(1, durationDays);
+  const dailySliceUsd = safeDepositUsd / safeDuration;
   const dailySliceXlm = usdcToXlm(dailySliceUsd, xlmPriceUsd);
   const oneMissCreatorUsd = dailySliceUsd * 0.1;
   const oneMissWinnerPoolUsd = dailySliceUsd * 0.9;
@@ -53,8 +57,26 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
   const canSubmit =
     Boolean(title.trim()) && safeDepositUsd >= 1 && hasValidSteps && hasBalance;
 
-  const handleDepositInputChange = (rawVal: number) => {
-    if (Number.isNaN(rawVal)) {
+  const handleSelectAsset = (nextAsset: StakeAsset) => {
+    setStakeAsset(nextAsset);
+    setDepositInputStr(
+      nextAsset === 'XLM'
+        ? String(usdcToXlm(safeDepositUsd, xlmPriceUsd))
+        : String(Number(safeDepositUsd.toFixed(2)))
+    );
+  };
+
+  const handlePresetUsd = (amtUsd: number) => {
+    setDepositUsdc(amtUsd);
+    setDepositInputStr(
+      stakeAsset === 'XLM' ? String(usdcToXlm(amtUsd, xlmPriceUsd)) : String(amtUsd)
+    );
+  };
+
+  const handleDepositInputChange = (rawStr: string) => {
+    setDepositInputStr(rawStr);
+    const rawVal = Number(rawStr);
+    if (!rawStr.trim() || Number.isNaN(rawVal) || rawVal < 0) {
       setDepositUsdc(0);
       return;
     }
@@ -72,7 +94,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
       title: title.trim(),
       depositUsdc: safeDepositUsd,
       stakeAsset,
-      durationDays,
+      durationDays: safeDuration,
       dailyStepTarget: Math.round(dailyStepTarget),
       visibility,
     });
@@ -137,7 +159,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
           <div className="grid grid-cols-2 gap-2 p-1 bg-surface-container-low rounded-full">
             <button
               type="button"
-              onClick={() => setStakeAsset('XLM')}
+              onClick={() => handleSelectAsset('XLM')}
               className={`py-2 px-3 rounded-full text-[13px] font-semibold transition-colors whitespace-nowrap ${
                 stakeAsset === 'XLM'
                   ? 'bg-surface-container-lowest text-primary shadow-sm'
@@ -148,7 +170,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setStakeAsset('USDC')}
+              onClick={() => handleSelectAsset('USDC')}
               className={`py-2 px-3 rounded-full text-[13px] font-semibold transition-colors whitespace-nowrap ${
                 stakeAsset === 'USDC'
                   ? 'bg-surface-container-lowest text-primary shadow-sm'
@@ -168,9 +190,9 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
             <input
               type="number"
               min={stakeAsset === 'XLM' ? usdcToXlm(1, xlmPriceUsd) : 1}
-              step={stakeAsset === 'XLM' ? '0.1' : '1'}
-              value={stakeAsset === 'XLM' ? xlmEquivalent : safeDepositUsd}
-              onChange={(e) => handleDepositInputChange(Number(e.target.value))}
+              step="any"
+              value={depositInputStr}
+              onChange={(e) => handleDepositInputChange(e.target.value)}
               required
               className="w-full px-4 py-2.5 rounded-2xl bg-surface-container-low font-mono-num text-[15px] font-semibold text-on-surface focus:outline-2 focus:outline-primary"
             />
@@ -184,7 +206,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
                 <button
                   key={amtUsd}
                   type="button"
-                  onClick={() => setDepositUsdc(amtUsd)}
+                  onClick={() => handlePresetUsd(amtUsd)}
                   className={`flex-1 py-1 rounded-full text-[11px] font-semibold tabular-nums whitespace-nowrap ${
                     Math.abs(safeDepositUsd - amtUsd) < 0.05
                       ? 'bg-primary text-on-primary'

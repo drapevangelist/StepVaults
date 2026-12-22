@@ -70,12 +70,13 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({ topic, onClose }
         {topic === 'terms' && (
           <div className="space-y-3 text-[14px] leading-relaxed text-on-surface-variant">
             <p>
-              Milestone Vaults hold participant USDC stakes in non-custodial Stellar Soroban escrow
-              contracts during the challenge window.
+              Milestone Vaults hold participant USDC and XLM stakes on Stellar Mainnet during the
+              challenge window, plus a 24-hour post-game Google Health sync buffer.
             </p>
             <p>
-              Athletes who meet the verified step target and anti-spoof cadence floor receive their
-              principal stake plus a pro-rata share of settled pool yield.
+              Each deposit is divided equally by the challenge duration. Missed days forfeit 1
+              daily slice—90% is shared among full-streak finishers and 10% routes to the creator
+              development wallet—while completed days return to the player.
             </p>
           </div>
         )}

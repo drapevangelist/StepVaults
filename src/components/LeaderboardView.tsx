@@ -10,7 +10,7 @@ const POOLS: Array<'All Pools' | LeaderboardEntry['pool']> = [
   'All Pools',
   'Botanical March 100K',
   'Global Cadence League',
-  'Verified Testnet Pool',
+  'Verified Mainnet Pool',
 ];
 
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({

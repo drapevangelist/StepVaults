@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AVATARS } from '../data/initialData';
 import { HealthSyncState, WalletState } from '../types/stepvault';
-import { isValidStellarContractOrAccount } from '../lib/veilWallet';
+import { getVeilMainnetConfig, isValidStellarContractOrAccount } from '../lib/veilWallet';
 
 interface ProfileSettingsViewProps {
   wallet: WalletState;
@@ -13,7 +13,6 @@ interface ProfileSettingsViewProps {
   onUpdateDailyGoal: (goal: number) => void;
   onToggleAntiSpoof: () => void;
   onToggleAutoAttest: () => void;
-  onSwitchNetwork: (network: WalletState['network']) => void;
   onOpenWalletModal: () => void;
   onResetDemo: () => void;
 }
@@ -28,10 +27,10 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   onUpdateDailyGoal,
   onToggleAntiSpoof,
   onToggleAutoAttest,
-  onSwitchNetwork,
   onOpenWalletModal,
   onResetDemo,
 }) => {
+  const mainnetCfg = getVeilMainnetConfig();
   const [creatorInput, setCreatorInput] = useState(creatorWalletAddress);
   const [creatorStatus, setCreatorStatus] = useState<{
     kind: 'ok' | 'err';
@@ -110,7 +109,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           </p>
           <input
             type="range"
-            min={5000}
+            min={3000}
             max={20000}
             step={500}
             value={dailyStepGoal}
@@ -118,35 +117,42 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
             className="w-full accent-[#003c2a]"
           />
           <div className="flex justify-between text-[12px] text-on-surface-variant tabular-nums">
-            <span>5,000 steps</span>
+            <span>3,000 stride</span>
             <span>10,000 standard</span>
             <span>20,000 endurance</span>
           </div>
         </section>
 
-        {/* Stellar Network */}
-        <section className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-4">
-          <h2 className="font-display text-[18px] font-semibold text-on-surface">
-            Stellar Network &amp; Signer
-          </h2>
+        {/* Stellar Mainnet Network Info */}
+        <section className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-[18px] font-semibold text-on-surface">
+              Stellar Network &amp; Signer
+            </h2>
+            <span className="px-3 py-1 rounded-full bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-bold">
+              Mainnet Live
+            </span>
+          </div>
           <p className="text-[13px] text-on-surface-variant">
-            Active signer: {wallet.provider === 'veil' ? 'Veil Passkey Session' : wallet.sep10Signer}
+            Active signer: {wallet.provider === 'veil' ? wallet.authMethodLabel : wallet.sep10Signer}
           </p>
-          <div className="inline-flex items-center gap-1 p-1 bg-surface-container-low rounded-full w-fit">
-            {(['Stellar Testnet', 'Mainnet Preview'] as const).map((net) => (
-              <button
-                key={net}
-                type="button"
-                onClick={() => onSwitchNetwork(net)}
-                className={`px-4 py-1.5 rounded-full text-[13px] font-semibold transition-colors ${
-                  wallet.network === net
-                    ? 'bg-surface-container-lowest text-primary shadow-sm'
-                    : 'text-on-surface-variant hover:text-on-surface'
-                }`}
-              >
-                {net}
-              </button>
-            ))}
+          <div className="bg-surface-container-low rounded-2xl p-3.5 text-[12px] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant">Network</span>
+              <span className="font-semibold text-on-surface">Stellar Mainnet (Public)</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant">Soroban RPC</span>
+              <span className="font-mono-num text-primary truncate max-w-[210px]">
+                {mainnetCfg.rpcUrl.replace(/^https?:\/\//, '')}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant">Veil Factory</span>
+              <span className="font-mono-num text-on-surface truncate">
+                {mainnetCfg.factoryAddress.slice(0, 6)}...{mainnetCfg.factoryAddress.slice(-6)}
+              </span>
+            </div>
           </div>
         </section>
 

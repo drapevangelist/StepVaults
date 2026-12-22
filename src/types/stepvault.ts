@@ -9,6 +9,8 @@ export type WalletProviderId = 'veil' | 'sep10';
 
 export type Sep10SignerName = 'Freighter SEP-10' | 'Albedo Web Signer' | 'Ledger Hardware';
 
+export type WalletConnectionMode = 'veil-connect' | 'veil-passkey' | 'address' | 'sep10';
+
 export interface WalletState {
   provider: WalletProviderId;
   sep10Signer: Sep10SignerName;
@@ -16,11 +18,12 @@ export interface WalletState {
   fullAddress: string;
   xlmBalance: number;
   usdcBalance: number;
-  network: 'Stellar Testnet' | 'Mainnet Preview';
+  network: 'Stellar Mainnet';
   connected: boolean;
   isRealSession: boolean;
   isDeployed: boolean;
   authMethodLabel: string;
+  connectionMode?: WalletConnectionMode;
 }
 
 export interface HealthSyncState {
@@ -117,7 +120,7 @@ export interface LeaderboardEntry {
   name: string;
   avatarUrl: string;
   stellarAddress: string;
-  pool: 'Botanical March 100K' | 'Global Cadence League' | 'Verified Testnet Pool';
+  pool: 'Botanical March 100K' | 'Global Cadence League' | 'Verified Mainnet Pool';
   weeklySteps: number;
   avgCadenceSpm: number;
   cadenceConsistencyPct: number;
