@@ -4,6 +4,8 @@ import {
   setPersistence,
   browserLocalPersistence,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   User,
@@ -17,41 +19,6 @@ export const GOOGLE_HEALTH_SCOPES = [
 
 const STORAGE_KEY = 'stepvault_google_health_v1';
 const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000;
-
-interface GisTokenResponse {
-  access_token?: string;
-  expires_in?: number;
-  error?: string;
-  error_description?: string;
-}
-
-interface GisErrorCallbackArg {
-  type?: string;
-  message?: string;
-}
-
-interface GisTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        oauth2?: {
-          initTokenClient: (config: {
-            client_id: string;
-            scope: string;
-            hint?: string;
-            callback: (response: GisTokenResponse) => void;
-            error_callback?: (error: GisErrorCallbackArg) => void;
-          }) => GisTokenClient;
-          revoke?: (accessToken: string, done?: () => void) => void;
-        };
-      };
-    };
-  }
-}
 
 export interface PersistedGoogleHealthSession {
   connected: boolean;
@@ -76,39 +43,20 @@ void setPersistence(auth, browserLocalPersistence).catch(() => {
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedTokenExpiresAt: number | null = null;
-let shouldPreferDirectOAuth = false;
-let domainPreflightChecked = false;
 
-async function checkFirebaseHostAuthorized(): Promise<void> {
-  if (domainPreflightChecked || typeof window === 'undefined') return;
-  domainPreflightChecked = true;
-  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
-  if (!clientId || !firebaseConfig.apiKey) return;
+function isEmbeddedWebView(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /\b(FBAN|FBAV|Instagram|Line\/|MicroMessenger|Twitter|Snapchat|TikTok|BytedanceWebview)\b|; wv\)/i.test(
+    ua
+  );
+}
 
+function isInsideCrossOriginIframe(): boolean {
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2500);
-    const res = await fetch(
-      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
-        firebaseConfig.apiKey
-      )}`,
-      { signal: controller.signal }
-    );
-    window.clearTimeout(timer);
-    if (!res.ok) return;
-    const data = (await res.json()) as { authorizedDomains?: string[] };
-    if (!Array.isArray(data.authorizedDomains)) return;
-
-    const host = window.location.hostname.toLowerCase();
-    const isAuthorized = data.authorizedDomains.some((raw) => {
-      const domain = String(raw).toLowerCase().trim();
-      return Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));
-    });
-    if (!isAuthorized) {
-      shouldPreferDirectOAuth = true;
-    }
+    return typeof window !== 'undefined' && window.self !== window.top;
   } catch {
-    // Non-fatal; default to Firebase Auth and fall back cleanly on error
+    return true;
   }
 }
 
@@ -207,7 +155,37 @@ export const initGoogleHealthAuth = (
   onSessionRestored?: (session: GoogleHealthRestoredSession) => void,
   onAuthCleared?: () => void
 ) => {
-  void checkFirebaseHostAuthorized();
+  // Capture redirect sign-in result if a mobile browser completed redirect OAuth
+  void getRedirectResult(auth)
+    .then((result) => {
+      if (!result) return;
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedAccessToken = credential.accessToken;
+        cachedTokenExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
+        const persisted = getPersistedGoogleHealth();
+        savePersistedGoogleHealth({
+          connected: true,
+          userName: result.user.displayName,
+          userEmail: result.user.email,
+          userPhotoUrl: result.user.photoURL,
+          todaySteps: persisted?.todaySteps ?? null,
+          totalSteps7d: persisted?.totalSteps7d ?? null,
+          weeklyCadence: persisted?.weeklyCadence ?? null,
+          lastSyncedAt: persisted?.lastSyncedAt ?? null,
+        });
+        onSessionRestored?.({
+          userName: result.user.displayName,
+          userEmail: result.user.email,
+          userPhotoUrl: result.user.photoURL,
+          accessToken: cachedAccessToken,
+          needsTokenRefresh: false,
+        });
+      }
+    })
+    .catch(() => {
+      // Non-fatal if no redirect sign-in is pending
+    });
 
   return onAuthStateChanged(auth, (user: User | null) => {
     const persisted = getPersistedGoogleHealth();
@@ -267,146 +245,45 @@ function formatGoogleAuthError(err: unknown): Error {
   const currentHost =
     typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
+  if (lower.includes('disallowed_useragent') || lower.includes('oauth 2.0 policy')) {
+    return new Error(
+      'Google blocks sign-in inside embedded in-app browsers. Open this link in Chrome or Safari and tap "Sign in with Google" again.'
+    );
+  }
   if (lower.includes('unauthorized-domain') || lower.includes('origin_mismatch')) {
     return new Error(
-      `This preview domain (${currentHost}) is not yet in the Google OAuth / Firebase Authorized Domains list for project ${firebaseConfig.projectId}. Add "${currentHost}" in Firebase Auth Authorized Domains or OAuth JavaScript Origins, then retry.`
+      `This domain (${currentHost}) is not yet in Firebase Authorized Domains for project ${firebaseConfig.projectId}.`
     );
   }
   if (lower.includes('popup_failed_to_open') || lower.includes('popup-blocked')) {
     return new Error(
-      'Sign-in popup was blocked by your browser. Allow popups for this site and tap "Sign in with Google Health" again.'
+      'Sign-in popup was blocked by your browser. Allow popups for this site and tap "Sign in with Google" again.'
     );
   }
   if (lower.includes('popup_closed') || lower.includes('popup-closed-by-user')) {
     return new Error('Google sign-in window was closed before completing authorization.');
   }
+  if (lower.includes('operation-not-supported-in-this-environment')) {
+    return new Error(
+      'This embedded browser context restricted popup sign-in. Open this page in its own browser tab (Chrome or Safari) and retry.'
+    );
+  }
   return err instanceof Error ? err : new Error(msg);
-}
-
-async function signInWithGoogleIdentityServices(options?: {
-  refreshOnly?: boolean;
-  loginHint?: string | null;
-}): Promise<GoogleHealthSignInResult> {
-  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
-  if (!clientId) {
-    const currentHost =
-      typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    throw new Error(
-      `Domain "${currentHost}" is not authorized in Firebase Authentication, and no OAuth Client ID is configured.`
-    );
-  }
-
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!oauth2?.initTokenClient) {
-    throw new Error(
-      'Google Sign-In is still initializing. Tap "Sign in with Google Health" again in a moment.'
-    );
-  }
-
-  const persisted = getPersistedGoogleHealth();
-  const hint = options?.loginHint ?? persisted?.userEmail ?? undefined;
-
-  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: `${GOOGLE_HEALTH_SCOPES.join(' ')} openid email profile`,
-      hint: hint || undefined,
-      callback: (resp) => {
-        if (resp?.error) {
-          reject(new Error(resp.error_description || resp.error));
-          return;
-        }
-        resolve(resp);
-      },
-      error_callback: (err) => {
-        reject(
-          new Error(
-            err?.message ||
-              err?.type ||
-              'Google OAuth popup was blocked or closed before completion.'
-          )
-        );
-      },
-    });
-
-    client.requestAccessToken({
-      prompt: options?.refreshOnly ? '' : 'consent',
-      hint: hint || undefined,
-    });
-  });
-
-  if (!tokenResp.access_token) {
-    throw new Error(
-      'Google sign-in completed, but no Fitness access token was returned. Please allow activity permission and try again.'
-    );
-  }
-
-  const ttlMs =
-    typeof tokenResp.expires_in === 'number' && tokenResp.expires_in > 60
-      ? (tokenResp.expires_in - 60) * 1000
-      : DEFAULT_TOKEN_TTL_MS;
-  cachedAccessToken = tokenResp.access_token;
-  cachedTokenExpiresAt = Date.now() + ttlMs;
-
-  let userName: string | null = persisted?.userName ?? null;
-  let userEmail: string | null = persisted?.userEmail ?? hint ?? null;
-  let userPhotoUrl: string | null = persisted?.userPhotoUrl ?? null;
-
-  try {
-    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${cachedAccessToken}` },
-    });
-    if (profileRes.ok) {
-      const profile = (await profileRes.json()) as {
-        name?: string;
-        email?: string;
-        picture?: string;
-      };
-      userName = profile.name ?? userName;
-      userEmail = profile.email ?? userEmail;
-      userPhotoUrl = profile.picture ?? userPhotoUrl;
-    }
-  } catch {
-    // Optional profile enrichment; Fitness token still succeeds
-  }
-
-  savePersistedGoogleHealth({
-    connected: true,
-    userName: userName || 'Google Health Walker',
-    userEmail,
-    userPhotoUrl,
-    todaySteps: persisted?.todaySteps ?? null,
-    totalSteps7d: persisted?.totalSteps7d ?? null,
-    weeklyCadence: persisted?.weeklyCadence ?? null,
-    lastSyncedAt: persisted?.lastSyncedAt ?? null,
-  });
-
-  return {
-    userName: userName || 'Google Health Walker',
-    userEmail,
-    userPhotoUrl,
-    accessToken: cachedAccessToken,
-  };
 }
 
 export const signInGoogleHealth = async (options?: {
   refreshOnly?: boolean;
   loginHint?: string | null;
 }): Promise<GoogleHealthSignInResult> => {
+  if (isEmbeddedWebView()) {
+    throw new Error(
+      'Google blocks sign-in inside in-app wallet or social browsers. Open this page in Chrome or Safari to connect Google Health.'
+    );
+  }
+
   try {
     isSigningIn = true;
     const persisted = getPersistedGoogleHealth();
-
-    // If preflight detected this preview hostname isn't in Firebase authorizedDomains,
-    // use the configured Google OAuth Client directly on the synchronous click gesture.
-    if (shouldPreferDirectOAuth && window.google?.accounts?.oauth2?.initTokenClient) {
-      try {
-        return await signInWithGoogleIdentityServices(options);
-      } catch (gisErr) {
-        throw formatGoogleAuthError(gisErr);
-      }
-    }
-
     const provider = buildGoogleProvider({
       forceConsent: !options?.refreshOnly,
       loginHint: options?.loginHint ?? persisted?.userEmail ?? null,
@@ -417,7 +294,7 @@ export const signInGoogleHealth = async (options?: {
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
         throw new Error(
-          'Google sign-in completed, but no Fitness access token was returned. Please grant activity permission and try again.'
+          'Google sign-in completed, but no Fitness access token was returned. Please allow activity access and try again.'
         );
       }
       cachedAccessToken = credential.accessToken;
@@ -441,25 +318,20 @@ export const signInGoogleHealth = async (options?: {
         accessToken: cachedAccessToken,
       };
     } catch (fbErr) {
-      const errStr =
-        (typeof fbErr === 'object' && fbErr !== null && 'code' in fbErr
-          ? String((fbErr as { code?: string }).code ?? '')
-          : '') +
-        ' ' +
-        (fbErr instanceof Error ? fbErr.message : String(fbErr));
-      const lower = errStr.toLowerCase();
+      const code =
+        typeof fbErr === 'object' && fbErr !== null && 'code' in fbErr
+          ? String((fbErr as { code?: string }).code ?? '').toLowerCase()
+          : '';
 
+      // On standalone top-level tabs where popups are unsupported/blocked, fall back to standard Firebase redirect
       if (
-        lower.includes('unauthorized-domain') ||
-        lower.includes('operation-not-supported-in-this-environment')
+        !isInsideCrossOriginIframe() &&
+        (code.includes('popup-blocked') || code.includes('operation-not-supported-in-this-environment'))
       ) {
-        shouldPreferDirectOAuth = true;
-        try {
-          return await signInWithGoogleIdentityServices(options);
-        } catch (gisErr) {
-          throw formatGoogleAuthError(gisErr);
-        }
+        await signInWithRedirect(auth, provider);
+        throw new Error('Redirecting to Google Sign-In...');
       }
+
       throw formatGoogleAuthError(fbErr);
     }
   } finally {
@@ -478,17 +350,9 @@ export const getGoogleHealthAccessToken = (): string | null => {
 };
 
 export const signOutGoogleHealth = async (): Promise<void> => {
-  const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
   cachedTokenExpiresAt = null;
   clearPersistedGoogleHealth();
-  if (tokenToRevoke && window.google?.accounts?.oauth2?.revoke) {
-    try {
-      window.google.accounts.oauth2.revoke(tokenToRevoke);
-    } catch {
-      // Non-fatal
-    }
-  }
   await auth.signOut();
 };
 
