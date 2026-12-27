@@ -87,8 +87,53 @@ export function getStoredMainnetAddress(): string | null {
   }
 }
 
+const WALLET_SESSION_STORAGE_KEY = 'stepvault_wallet_session_v1';
+
+export interface PersistedWalletSnapshot {
+  provider: 'veil' | 'sep10';
+  sep10Signer: 'Freighter SEP-10' | 'Albedo Web Signer' | 'Ledger Hardware';
+  address: string;
+  fullAddress: string;
+  xlmBalance: number;
+  usdcBalance: number;
+  isDeployed: boolean;
+  authMethodLabel: string;
+  connectionMode?: 'veil-connect' | 'veil-passkey' | 'address' | 'sep10';
+}
+
+export function getPersistedWalletSession(): PersistedWalletSnapshot | null {
+  try {
+    const raw = localStorage.getItem(WALLET_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedWalletSnapshot>;
+    if (!parsed?.fullAddress || !parsed?.address) return null;
+    return {
+      provider: parsed.provider === 'sep10' ? 'sep10' : 'veil',
+      sep10Signer: parsed.sep10Signer ?? 'Freighter SEP-10',
+      address: parsed.address,
+      fullAddress: parsed.fullAddress,
+      xlmBalance: typeof parsed.xlmBalance === 'number' ? parsed.xlmBalance : 0,
+      usdcBalance: typeof parsed.usdcBalance === 'number' ? parsed.usdcBalance : 0,
+      isDeployed: Boolean(parsed.isDeployed),
+      authMethodLabel: parsed.authMethodLabel ?? 'Veil App (Mainnet)',
+      connectionMode: parsed.connectionMode,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedWalletSession(snapshot: PersistedWalletSnapshot): void {
+  try {
+    localStorage.setItem(WALLET_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
 export function clearVeilStoredKeys(): void {
   try {
+    localStorage.removeItem(WALLET_SESSION_STORAGE_KEY);
     for (const key of WALLET_KEYS) {
       localStorage.removeItem(key);
       localStorage.removeItem(`${key}${MAINNET_KEY_SUFFIX}`);

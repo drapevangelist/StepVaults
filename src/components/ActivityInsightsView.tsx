@@ -66,9 +66,11 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
           onClick={health.connected ? onSyncHealthNow : onOpenWalletModal}
           disabled={health.syncing}
           className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-[14px] font-semibold shadow-sm hover:opacity-90 w-fit whitespace-nowrap disabled:opacity-65 ${
-            health.connected
-              ? 'bg-primary text-on-primary'
-              : 'bg-secondary-container text-on-secondary'
+            health.needsTokenRefresh
+              ? 'bg-secondary-container text-on-secondary'
+              : health.connected
+                ? 'bg-primary text-on-primary'
+                : 'bg-secondary-container text-on-secondary'
           }`}
         >
           <span className={`material-symbols-outlined text-[18px] ${health.syncing ? 'animate-spin' : ''}`}>
@@ -77,9 +79,11 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
           <span>
             {health.syncing
               ? 'Syncing Google Health...'
-              : health.connected
-                ? 'Sync Google Health'
-                : 'Connect Google Health'}
+              : health.needsTokenRefresh
+                ? 'Refresh Google Health'
+                : health.connected
+                  ? 'Sync Google Health'
+                  : 'Connect Google Health'}
           </span>
         </button>
       </div>

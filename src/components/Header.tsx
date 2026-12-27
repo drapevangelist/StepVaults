@@ -34,7 +34,6 @@ export const Header: React.FC<HeaderProps> = ({
   health,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -50,20 +49,17 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   return (
-    <header className="fixed top-0 w-full z-40 bg-surface/90 backdrop-blur-md shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
-      <div className="h-20 w-full px-5 md:px-8 lg:px-12 flex items-center justify-between gap-4">
-        {/* Left: Brand & Navigation */}
+    <header className="fixed top-0 w-full z-40 bg-surface/92 backdrop-blur-md shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
+      <div className="h-14 lg:h-20 w-full px-4 sm:px-6 md:px-8 lg:px-12 flex items-center justify-between gap-3">
+        {/* Left: Brand & Desktop Navigation */}
         <div className="flex items-center gap-6 min-w-0">
           <button
             type="button"
-            onClick={() => {
-              onNavigate('dashboard');
-              setMobileMenuOpen(false);
-            }}
-            className="flex items-center gap-2.5 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary rounded-lg"
+            onClick={() => onNavigate('dashboard')}
+            className="flex items-center gap-2 shrink-0 min-h-[44px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary rounded-lg"
           >
-            <StepVaultLogo className="w-8 h-8 shrink-0" />
-            <span className="font-display text-[20px] leading-[28px] font-semibold tracking-[-0.01em] text-primary whitespace-nowrap">
+            <StepVaultLogo className="w-7 h-7 lg:w-8 lg:h-8 shrink-0" />
+            <span className="font-display text-[18px] lg:text-[20px] leading-[26px] font-bold tracking-[-0.015em] text-primary whitespace-nowrap">
               StepVault
             </span>
           </button>
@@ -93,18 +89,18 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Right: Actions */}
-        <div className="flex items-center gap-3 md:gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={onOpenWalletModal}
-            className="hidden xl:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors"
+            className="hidden md:inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors min-h-[40px]"
             title="Manage Stellar Wallet & Google Health Sync"
           >
             <span className="material-symbols-outlined text-[17px] text-primary">
               account_balance_wallet
             </span>
             <span className={wallet.connected ? 'font-mono-num' : ''}>
-              {wallet.connected ? wallet.address : 'Connect Veil'}
+              {wallet.connected ? wallet.address : 'Connect Wallet'}
             </span>
           </button>
 
@@ -112,21 +108,29 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onSyncOrLinkHealth}
             disabled={health.syncing}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[14px] leading-[20px] font-semibold tracking-[0.01em] shadow-sm hover:opacity-90 active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-65 ${
-              health.connected
-                ? 'bg-primary text-on-primary'
-                : 'bg-secondary-container text-on-secondary'
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[40px] lg:min-h-[42px] rounded-full text-[12px] sm:text-[13px] lg:text-[14px] font-semibold shadow-sm hover:opacity-90 active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-65 ${
+              health.needsTokenRefresh
+                ? 'bg-secondary-container text-on-secondary'
+                : health.connected
+                  ? 'bg-primary text-on-primary'
+                  : 'bg-secondary-container text-on-secondary'
             }`}
           >
-            <span className={`material-symbols-outlined text-[18px] ${health.syncing ? 'animate-spin' : ''}`}>
+            <span
+              className={`material-symbols-outlined text-[17px] ${
+                health.syncing ? 'animate-spin' : ''
+              }`}
+            >
               {health.connected ? 'sync' : 'monitor_heart'}
             </span>
             <span>
               {health.syncing
                 ? 'Syncing...'
-                : health.connected
-                  ? 'Auto-Synced'
-                  : 'Connect Health'}
+                : health.needsTokenRefresh
+                  ? 'Refresh Fit'
+                  : health.connected
+                    ? 'Synced'
+                    : 'Link Fit'}
             </span>
           </button>
 
@@ -137,18 +141,18 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={() => setNotifOpen((prev) => !prev)}
               aria-label="Notifications"
               aria-expanded={notifOpen}
-              className="relative w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors focus-visible:outline-2 focus-visible:outline-primary"
+              className="relative w-11 h-11 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors focus-visible:outline-2 focus-visible:outline-primary"
             >
               <span className="material-symbols-outlined text-[22px]">notifications</span>
               {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-secondary-container text-on-secondary text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-secondary-container text-on-secondary text-[10px] font-bold flex items-center justify-center tabular-nums">
                   {unreadCount}
                 </span>
               )}
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-surface-container-lowest rounded-2xl shadow-xl border border-outline-variant/40 overflow-hidden z-50">
+              <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-sm bg-surface-container-lowest rounded-2xl shadow-xl border border-outline-variant/40 overflow-hidden z-50">
                 <div className="px-4 py-3 bg-surface-container-low flex items-center justify-between">
                   <span className="font-display text-[14px] font-semibold text-on-surface">
                     Activity Alerts
@@ -157,7 +161,7 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       onClick={onMarkAllRead}
-                      className="text-[12px] font-semibold text-primary hover:underline"
+                      className="text-[12px] font-semibold text-primary hover:underline min-h-[32px] px-1"
                     >
                       Mark all read
                     </button>
@@ -208,77 +212,23 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Profile Avatar */}
           <button
             type="button"
-            onClick={() => {
-              onNavigate('profile-settings');
-              setMobileMenuOpen(false);
-            }}
+            onClick={() => onNavigate('profile-settings')}
             aria-label="Open profile and settings"
-            className={`flex items-center pl-0.5 rounded-full transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-              activeView === 'profile-settings' ? 'ring-2 ring-primary' : ''
-            }`}
+            className="w-11 h-11 rounded-full flex items-center justify-center transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
             <img
               alt={health.userName || 'Athlete profile'}
               src={health.userPhotoUrl || AVATARS.elena}
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-full object-cover ring-2 ring-surface-container-high hover:ring-primary-fixed transition-all"
+              className={`w-8 h-8 rounded-full object-cover transition-all ${
+                activeView === 'profile-settings'
+                  ? 'ring-2 ring-primary'
+                  : 'ring-2 ring-surface-container-high hover:ring-primary-fixed'
+              }`}
             />
-          </button>
-
-          {/* Mobile menu toggle */}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            aria-label="Toggle navigation menu"
-            className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low"
-          >
-            <span className="material-symbols-outlined text-[22px]">
-              {mobileMenuOpen ? 'close' : 'menu'}
-            </span>
           </button>
         </div>
       </div>
-
-      {/* Mobile Nav Drawer */}
-      {mobileMenuOpen && (
-        <div className="lg:hidden bg-surface-container-lowest border-t border-outline-variant/30 px-5 py-3 shadow-md">
-          <div className="flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onNavigate(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full text-left px-4 py-2.5 rounded-xl text-[14px] font-semibold transition-colors ${
-                    isActive
-                      ? 'bg-primary-fixed/40 text-primary'
-                      : 'text-on-surface-variant hover:bg-surface-container-low'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                onOpenWalletModal();
-                setMobileMenuOpen(false);
-              }}
-              className="w-full text-left px-4 py-2.5 rounded-xl text-[14px] font-semibold text-primary hover:bg-surface-container-low flex items-center gap-2"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                account_balance_wallet
-              </span>
-              <span>Wallet &amp; Health Sync ({wallet.address})</span>
-            </button>
-          </div>
-        </div>
-      )}
     </header>
   );
 };

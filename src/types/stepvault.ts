@@ -37,6 +37,7 @@ export interface HealthSyncState {
   userPhotoUrl: string | null;
   error: string | null;
   syncedDaysCount: number;
+  needsTokenRefresh?: boolean;
 }
 
 export type VaultStatus = 'active' | 'available' | 'grace_sync' | 'completed';

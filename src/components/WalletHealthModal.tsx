@@ -587,13 +587,25 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                     type="button"
                     onClick={onSyncGoogleHealthNow}
                     disabled={health.syncing}
-                    className="w-full py-3.5 px-5 rounded-full bg-primary-container text-on-primary text-[14px] font-semibold shadow-sm hover:opacity-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70"
+                    className={`w-full py-3.5 px-5 rounded-full text-[14px] font-semibold shadow-sm hover:opacity-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70 ${
+                      health.needsTokenRefresh
+                        ? 'bg-secondary-container text-on-secondary'
+                        : 'bg-primary-container text-on-primary'
+                    }`}
                   >
-                    <span className="material-symbols-outlined text-[19px]">
+                    <span
+                      className={`material-symbols-outlined text-[19px] ${
+                        health.syncing ? 'animate-spin' : ''
+                      }`}
+                    >
                       {health.syncing ? 'sync' : 'refresh'}
                     </span>
                     <span>
-                      {health.syncing ? 'Fetching Step Telemetry...' : 'Sync Steps Now'}
+                      {health.syncing
+                        ? 'Fetching Step Telemetry...'
+                        : health.needsTokenRefresh
+                          ? 'Refresh Google Health Sync'
+                          : 'Sync Steps Now'}
                     </span>
                   </button>
                 </div>

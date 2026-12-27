@@ -24,6 +24,7 @@ interface DashboardViewProps {
   onInspectVault?: (vault: MilestoneVault) => void;
   onOpenWalletModal: () => void;
   onSyncHealthNow: () => void;
+  onOpenCreateChallenge?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -40,6 +41,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onInspectVault,
   onOpenWalletModal,
   onSyncHealthNow,
+  onOpenCreateChallenge,
 }) => {
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(weeklyCadence.length - 1);
   const [copiedHash, setCopiedHash] = useState(false);
@@ -59,6 +61,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const primaryVaultPct = primaryVault
     ? Math.min(100, Math.round((primaryVault.currentSteps / Math.max(1, primaryVault.targetSteps)) * 100))
     : 0;
+  const primaryMe = primaryVault?.roster.find((p) => p.isCurrentUser) ?? null;
+  const primaryCompletedDays = primaryMe
+    ? primaryMe.dailyHistory.filter((s) => s === 'completed').length
+    : 0;
 
   const goalPct = Math.min(100, Math.round((dailySteps / Math.max(1, dailyStepGoal)) * 100));
   const stepsRemaining = Math.max(0, dailyStepGoal - dailySteps);
@@ -68,7 +74,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const latestSession = sessions[0];
   const maxWeeklySteps = Math.max(...weeklyCadence.map((d) => d.steps), 10000);
   const activeDay = weeklyCadence[selectedDayIndex] ?? weeklyCadence[weeklyCadence.length - 1];
-  const displayFirstName = health.userName ? health.userName.split(' ')[0] : 'Elena';
+  const displayFirstName = health.userName ? health.userName.split(' ')[0] : 'Walker';
 
   const handleCopyHash = () => {
     if (!latestSession) return;
@@ -80,152 +86,218 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="relative w-full">
       <div
-        className={`w-full max-w-[1280px] mx-auto px-5 md:px-8 lg:px-12 py-10 transition-all duration-300 ${
+        className={`w-full max-w-[1280px] mx-auto px-4 sm:px-6 md:px-8 lg:px-12 py-4 sm:py-8 transition-all duration-300 ${
           blurred ? 'blur-[3px] opacity-65 select-none pointer-events-none' : ''
         }`}
       >
-        <div className="flex flex-col gap-10">
-          {/* Top Row: Greeting & Daily Telemetry */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-8 bg-surface-container-lowest rounded-[2rem] p-7 sm:p-10 shadow-sm flex flex-col justify-between gap-6">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] leading-[14px] font-bold uppercase tracking-wider text-primary">
-                    Morning Vitality · Day {streakDays} Streak
-                  </span>
-                  <h2 className="font-display text-[28px] sm:text-[36px] leading-[36px] sm:leading-[44px] font-bold tracking-[-0.02em] text-on-surface">
-                    Welcome back, {displayFirstName}
-                  </h2>
-                  <p className="text-[15px] leading-[24px] text-on-surface-variant max-w-2xl">
-                    {stepsRemaining > 0
-                      ? `Walk with friends and keep every daily slice protected. ${stepsRemaining.toLocaleString()} steps remaining for today’s checkpoint.`
-                      : 'Today’s daily step checkpoint is complete and your stake slice is protected.'}
-                  </p>
+        <div className="flex flex-col gap-5 sm:gap-7">
+          {/* Top Mobile-First Botanical Telemetry Hero */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
+            <section className="lg:col-span-8 bg-primary text-on-primary rounded-[1.75rem] sm:rounded-[2rem] p-5 sm:p-8 shadow-md flex flex-col justify-between gap-5">
+              {/* Top Greeting & Google Health Persistence Row */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-primary-fixed">
+                    {streakDays}-Day Streak · {health.connected ? `Synced ${health.lastSyncedLabel}` : 'Health Not Linked'}
+                  </div>
+                  <h1 className="font-display text-[22px] sm:text-[30px] leading-[1.2] font-bold tracking-[-0.02em] mt-1 truncate">
+                    Hey {displayFirstName}, stay in stride
+                  </h1>
                 </div>
-                <div className="hidden sm:flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary-fixed text-on-primary-fixed-variant text-[12px] leading-[16px] font-semibold tracking-[0.02em] shrink-0 whitespace-nowrap">
-                  <span className="material-symbols-outlined material-symbols-filled text-[18px]">
-                    local_fire_department
+                <button
+                  type="button"
+                  onClick={health.connected ? onSyncHealthNow : onOpenWalletModal}
+                  disabled={health.syncing}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white/20 text-on-primary text-[12px] font-semibold transition-colors flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                >
+                  <span
+                    className={`material-symbols-outlined text-[16px] text-primary-fixed ${
+                      health.syncing ? 'animate-spin' : ''
+                    }`}
+                  >
+                    {health.syncing ? 'sync' : 'monitor_heart'}
                   </span>
-                  <span className="tabular-nums">{streakDays}d Streak</span>
+                  <span>
+                    {health.syncing
+                      ? 'Syncing'
+                      : health.needsTokenRefresh
+                        ? 'Refresh Fit'
+                        : health.connected
+                          ? 'Sync Fit'
+                          : 'Link Fit'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Focal Step Ring + Today Action Row */}
+              <div className="flex items-center gap-4 sm:gap-7">
+                <div className="relative w-28 h-28 sm:w-36 sm:h-36 flex items-center justify-center shrink-0">
+                  <svg className="w-full h-full -rotate-90" viewBox="0 0 120 120">
+                    <circle
+                      className="text-primary-container"
+                      cx="60"
+                      cy="60"
+                      fill="transparent"
+                      r="52"
+                      stroke="currentColor"
+                      strokeWidth="10"
+                    />
+                    <circle
+                      className="text-primary-fixed transition-all duration-500"
+                      cx="60"
+                      cy="60"
+                      fill="transparent"
+                      r="52"
+                      stroke="currentColor"
+                      strokeDasharray={circumference.toFixed(1)}
+                      strokeDashoffset={strokeDashoffset.toFixed(1)}
+                      strokeLinecap="round"
+                      strokeWidth="10"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="font-display text-[20px] sm:text-[26px] leading-tight font-bold text-on-primary tabular-nums">
+                      {dailySteps.toLocaleString()}
+                    </span>
+                    <span className="text-[10px] sm:text-[11px] font-medium text-primary-fixed/85 tabular-nums">
+                      / {dailyStepGoal.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex-1 min-w-0 flex flex-col gap-3">
+                  <div>
+                    <div className="text-[13px] sm:text-[14px] font-semibold text-primary-fixed tabular-nums">
+                      {goalPct}% of today’s goal
+                    </div>
+                    <p className="text-[13px] sm:text-[14px] leading-[19px] text-on-primary/85 mt-0.5">
+                      {stepsRemaining > 0
+                        ? `${stepsRemaining.toLocaleString()} more steps today keeps your daily vault slice safe.`
+                        : 'Today’s step goal is complete — today’s vault bolt is locked silver.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('milestone-vaults')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-primary-fixed text-on-primary-fixed text-[13px] font-bold hover:opacity-95 active:scale-[0.98] transition-all"
+                    >
+                      Open Vaults
+                    </button>
+                    {onOpenCreateChallenge && (
+                      <button
+                        type="button"
+                        onClick={onOpenCreateChallenge}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-white/12 hover:bg-white/20 text-on-primary text-[13px] font-semibold transition-colors"
+                      >
+                        + New Pool
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+              {/* Clean Typographic Wallet & Background Tracking Footer inside Hero */}
+              <div className="pt-3.5 border-t border-white/15 flex items-center justify-between gap-3 text-[12px]">
+                <div className="min-w-0 truncate text-primary-fixed/90 tabular-nums">
+                  <span className="font-mono-num">
+                    {wallet.connected ? wallet.address : 'Wallet disconnected'}
+                  </span>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  <span>{wallet.usdcBalance.toFixed(2)} USDC</span>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  <span>{wallet.xlmBalance.toFixed(2)} XLM</span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => onNavigate('milestone-vaults')}
-                  className="bg-surface-container-low hover:bg-surface-container rounded-[1rem] p-4 flex flex-col gap-1 text-left transition-colors"
+                  onClick={onOpenWalletModal}
+                  className="text-[12px] font-semibold text-primary-fixed hover:underline shrink-0 min-h-[36px] px-1"
                 >
-                  <span className="text-[11px] leading-[14px] font-bold tracking-[0.04em] text-on-surface-variant">
-                    Active Challenges
-                  </span>
-                  <span className="font-display text-[24px] leading-[32px] font-semibold tracking-[-0.015em] text-on-surface tabular-nums">
-                    {activeVaults.length} Pools
-                  </span>
-                  <span className="text-[13px] leading-[18px] text-primary tabular-nums">
-                    ${totalStaked.toFixed(2)} USDC deposited
-                  </span>
+                  Manage
                 </button>
+              </div>
+            </section>
 
-                <button
-                  type="button"
-                  onClick={() => onNavigate('activity-insights')}
-                  className="bg-surface-container-low hover:bg-surface-container rounded-[1rem] p-4 flex flex-col gap-1 text-left transition-colors"
-                >
-                  <span className="text-[11px] leading-[14px] font-bold tracking-[0.04em] text-on-surface-variant">
-                    Weekly Distance
+            {/* Right Column on Desktop / 2-Col Quick Stats Strip on Mobile */}
+            <div className="lg:col-span-4 grid grid-cols-2 lg:grid-cols-1 gap-3.5 sm:gap-4">
+              <button
+                type="button"
+                onClick={() => onNavigate('milestone-vaults')}
+                className="bg-surface-container-lowest hover:bg-surface-container-low rounded-[1.5rem] p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-1.5 text-left transition-colors min-h-[104px]"
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                  Active Stake
+                </span>
+                <span className="font-display text-[22px] sm:text-[26px] leading-tight font-bold text-on-surface tabular-nums">
+                  ${totalStaked.toFixed(2)}
+                </span>
+                <span className="text-[12px] text-primary font-medium tabular-nums">
+                  {activeVaults.length} active pools
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('milestone-vaults')}
+                className="bg-surface-container-lowest hover:bg-surface-container-low rounded-[1.5rem] p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-1.5 text-left transition-colors min-h-[104px]"
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                  Winner Bonus
+                </span>
+                <span className="font-display text-[22px] sm:text-[26px] leading-tight font-bold text-secondary tabular-nums">
+                  +${totalProjectedBonus.toFixed(2)}
+                </span>
+                <span className="text-[12px] text-on-surface-variant">
+                  90% missed-day share
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('activity-insights')}
+                className="col-span-2 lg:col-span-1 bg-surface-container-lowest hover:bg-surface-container-low rounded-[1.5rem] p-4 sm:p-5 shadow-sm flex items-center lg:items-start lg:flex-col justify-between gap-2 text-left transition-colors"
+              >
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant block">
+                    7-Day Distance
                   </span>
-                  <span className="font-display text-[24px] leading-[32px] font-semibold tracking-[-0.015em] text-on-surface tabular-nums">
+                  <span className="font-display text-[20px] sm:text-[24px] leading-tight font-bold text-on-surface tabular-nums">
                     {weeklyDistance.toFixed(1)} km
                   </span>
-                  <span className="text-[13px] leading-[18px] text-on-surface-variant tabular-nums">
-                    Avg {avgDailyDistance.toFixed(1)} km / day
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onNavigate('milestone-vaults')}
-                  className="bg-surface-container-low hover:bg-surface-container rounded-[1rem] p-4 flex flex-col gap-1 text-left transition-colors"
-                >
-                  <span className="text-[11px] leading-[14px] font-bold tracking-[0.04em] text-on-surface-variant">
-                    Projected Winner Pool
-                  </span>
-                  <span className="font-display text-[24px] leading-[32px] font-semibold tracking-[-0.015em] text-secondary tabular-nums">
-                    +${totalProjectedBonus.toFixed(2)} USDC
-                  </span>
-                  <span className="text-[13px] leading-[18px] text-on-surface-variant">
-                    90% of missed-day stakes
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Progress Ring Card */}
-            <div className="lg:col-span-4 bg-surface-container-lowest rounded-[2rem] p-7 sm:p-10 shadow-sm flex flex-col items-center justify-center gap-4">
-              <div className="relative w-40 h-40 flex items-center justify-center">
-                <svg className="w-full h-full -rotate-90" viewBox="0 0 120 120">
-                  <circle
-                    className="text-surface-container-high"
-                    cx="60"
-                    cy="60"
-                    fill="transparent"
-                    r="52"
-                    stroke="currentColor"
-                    strokeWidth="10"
-                  />
-                  <circle
-                    className="text-primary-container transition-all duration-500"
-                    cx="60"
-                    cy="60"
-                    fill="transparent"
-                    r="52"
-                    stroke="currentColor"
-                    strokeDasharray={circumference.toFixed(1)}
-                    strokeDashoffset={strokeDashoffset.toFixed(1)}
-                    strokeLinecap="round"
-                    strokeWidth="10"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="font-display text-[24px] leading-[32px] font-semibold text-on-surface tabular-nums">
-                    {dailySteps.toLocaleString()}
-                  </span>
-                  <span className="text-[11px] leading-[14px] font-bold text-on-surface-variant tabular-nums">
-                    / {dailyStepGoal.toLocaleString()} steps
-                  </span>
                 </div>
-              </div>
-              <span className="text-[12px] leading-[16px] font-semibold tracking-[0.02em] text-primary tabular-nums">
-                {goalPct}% Daily Goal Complete
-              </span>
-              {!blurred && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={health.connected ? onSyncHealthNow : onOpenWalletModal}
-                    disabled={health.syncing}
-                    className="px-3.5 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-on-surface transition-colors flex items-center gap-1.5"
-                  >
-                    <span className="material-symbols-outlined text-[15px] text-primary">
-                      {health.syncing ? 'sync' : 'monitor_heart'}
-                    </span>
-                    <span>
-                      {health.syncing
-                        ? 'Syncing...'
-                        : health.connected
-                          ? 'Sync Google Health'
-                          : 'Link Health Stream'}
-                    </span>
-                  </button>
-                </div>
-              )}
+                <span className="text-[12px] font-medium text-on-surface-variant tabular-nums">
+                  Avg {avgDailyDistance.toFixed(1)} km / day
+                </span>
+              </button>
             </div>
           </div>
 
-          {/* Bottom Row: Bento Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {/* Flagship Friend Daily-Split Challenge */}
+          {/* Persistent Refresh Notice if Google OAuth 1h token expired after leaving site */}
+          {health.connected && health.needsTokenRefresh && (
+            <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-[20px] text-primary shrink-0">
+                  directions_walk
+                </span>
+                <p className="text-[13px] text-on-surface leading-snug">
+                  Google Health stays linked while you’re away. Tap refresh to pull steps walked
+                  since your last visit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onSyncHealthNow}
+                disabled={health.syncing}
+                className="min-h-[40px] px-4 rounded-xl bg-primary text-on-primary text-[12px] font-semibold shrink-0 disabled:opacity-60"
+              >
+                {health.syncing ? 'Refreshing...' : 'Refresh Fit'}
+              </button>
+            </div>
+          )}
+
+          {/* Stretch Zone: Flagship 2D Bank Safe Showcase + Weekly Cadence */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
             {primaryVault && primarySettlement && (
               <div
                 onClick={() => {
@@ -248,51 +320,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     }
                   }
                 }}
-                className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex items-center justify-between gap-4 cursor-pointer hover:shadow-md transition-shadow"
+                className="lg:col-span-6 bg-surface-container-lowest rounded-[1.75rem] p-5 sm:p-6 shadow-sm border border-outline-variant/25 flex items-center justify-between gap-4 cursor-pointer hover:shadow-md transition-shadow"
               >
-                <div className="flex flex-col gap-2.5 min-w-0 flex-1 h-full">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface truncate">
-                      {primaryVault.title}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[11px] font-bold tracking-[0.04em] whitespace-nowrap shrink-0 tabular-nums">
+                <div className="flex flex-col gap-2 min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-primary">
+                    <span>Featured 2D Bank Safe</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
                       Day {primaryVault.currentDay}/{primaryVault.durationDays}
                     </span>
                   </div>
-                  <p className="text-[13px] leading-[18px] text-on-surface-variant tabular-nums">
-                    ${primarySettlement.dailySliceUsdc.toFixed(2)}/day · {primaryVault.roster.length}{' '}
-                    players · +${primarySettlement.bonusPerWinnerUsdc.toFixed(2)} est. bonus
+                  <h2 className="font-display text-[18px] sm:text-[20px] leading-snug font-bold text-on-surface truncate">
+                    {primaryVault.title}
+                  </h2>
+                  <p className="text-[13px] text-on-surface-variant tabular-nums">
+                    {primaryCompletedDays}/{primaryVault.durationDays} days locked silver · $
+                    {primarySettlement.dailySliceUsdc.toFixed(2)}/day
                   </p>
-                  <div className="w-full h-2.5 bg-surface-container-high rounded-full overflow-hidden mt-auto">
+                  <div className="w-full h-2.5 bg-surface-container-high rounded-full overflow-hidden mt-1">
                     <div
                       className="h-full bg-primary-container rounded-full transition-all duration-500"
                       style={{ width: `${primaryVaultPct}%` }}
                     />
                   </div>
+                  <div className="flex items-center justify-between text-[12px] text-on-surface-variant pt-1 tabular-nums">
+                    <span>{primaryVault.roster.length} walkers</span>
+                    <span className="font-semibold text-primary">Tap safe for pool details →</span>
+                  </div>
                 </div>
                 <SafeVaultGraphic
                   vault={primaryVault}
-                  size="compact"
+                  size="medium"
                   showLabel={true}
                   className="shrink-0"
                 />
               </div>
             )}
 
-            {/* Weekly Cadence */}
-            <div className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-3">
+            {/* Weekly Cadence Scroller */}
+            <div className="lg:col-span-6 bg-surface-container-lowest rounded-[1.75rem] p-5 sm:p-6 shadow-sm border border-outline-variant/25 flex flex-col justify-between gap-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface">
-                  Weekly Cadence
-                </span>
-                <span className="text-[11px] font-bold tracking-[0.04em] text-on-surface-variant tabular-nums">
-                  {activeDay.day} · {activeDay.steps.toLocaleString()} steps ({activeDay.cadenceSpm}{' '}
-                  spm)
-                </span>
+                <div>
+                  <h2 className="font-display text-[17px] font-bold text-on-surface">
+                    7-Day Step Cadence
+                  </h2>
+                  <p className="text-[12px] text-on-surface-variant tabular-nums mt-0.5">
+                    {activeDay.day}, {activeDay.date} · {activeDay.steps.toLocaleString()} steps ·{' '}
+                    {activeDay.cadenceSpm} spm
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('activity-insights')}
+                  className="min-h-[36px] px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-primary shrink-0"
+                >
+                  Details
+                </button>
               </div>
-              <div className="flex items-end justify-between gap-2 h-16 pt-2">
+
+              <div className="flex items-end justify-between gap-2 h-24 pt-2">
                 {weeklyCadence.map((dayItem, idx) => {
-                  const heightPct = Math.max(24, Math.round((dayItem.steps / maxWeeklySteps) * 100));
+                  const heightPct = Math.max(22, Math.round((dayItem.steps / maxWeeklySteps) * 100));
                   const isToday = idx === weeklyCadence.length - 1;
                   const isSelected = idx === selectedDayIndex;
                   return (
@@ -300,173 +388,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       key={dayItem.day}
                       type="button"
                       onClick={() => setSelectedDayIndex(idx)}
-                      onMouseEnter={() => setSelectedDayIndex(idx)}
                       aria-label={`${dayItem.day}: ${dayItem.steps.toLocaleString()} steps`}
-                      className="flex-1 h-full flex items-end justify-center group focus:outline-none"
+                      className="flex-1 h-full flex flex-col items-center justify-end gap-1.5 group min-w-[36px]"
                     >
                       <span
-                        className={`w-full max-w-[24px] rounded-md transition-all duration-150 ${
+                        className={`w-full max-w-[26px] rounded-md transition-all duration-150 ${
                           isToday
                             ? 'bg-secondary-container'
                             : isSelected
-                              ? 'bg-primary-container'
-                              : 'bg-primary-container/50 group-hover:bg-primary-container/80'
+                              ? 'bg-primary'
+                              : 'bg-primary-container/45 group-hover:bg-primary-container/75'
                         }`}
                         style={{ height: `${heightPct}%` }}
                       />
+                      <span
+                        className={`text-[11px] leading-none ${
+                          isSelected || isToday
+                            ? 'font-bold text-on-surface'
+                            : 'font-medium text-on-surface-variant'
+                        }`}
+                      >
+                        {dayItem.day.slice(0, 3)}
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
-
-            {/* Recent Attestation */}
-            <div className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="font-display text-[16px] leading-[24px] font-semibold text-on-surface">
-                  Recent Attestation
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyHash}
-                  className="text-[11px] font-semibold text-primary hover:underline"
-                >
-                  {copiedHash ? 'Copied' : 'Copy Hash'}
-                </button>
-              </div>
-              <p className="text-[13px] leading-[18px] text-on-surface-variant font-mono-num">
-                Soroban Contract · {latestSession?.attestationHash ?? '0x9f2a...c81e'}
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('activity-insights')}
-                className="mt-auto flex items-center gap-1.5 text-primary text-[12px] font-semibold tracking-[0.02em] hover:underline w-fit"
-              >
-                <span className="material-symbols-outlined text-[18px]">verified</span>
-                <span>Cadence Proof Validated</span>
-              </button>
-            </div>
           </div>
 
-          {/* Below-the-fold Actionable Stream (visible cleanly once modal is closed) */}
+          {/* Bottom Section: Recent Verified Sessions & Proof */}
           {!blurred && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Wallet & Stream Connection Summary */}
-              <div className="lg:col-span-5 bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col justify-between gap-5">
-                <div className="flex items-start justify-between gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+              <div className="lg:col-span-8 bg-surface-container-lowest rounded-[1.75rem] p-5 sm:p-6 shadow-sm border border-outline-variant/25 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-[18px] font-semibold text-on-surface">
-                      Telemetry &amp; Escrow Readiness
+                    <h3 className="font-display text-[17px] font-bold text-on-surface">
+                      Auto-Synced Step Activity
                     </h3>
-                    <p className="text-[13px] text-on-surface-variant mt-0.5">
-                      {wallet.network} · {wallet.provider === 'veil' ? wallet.authMethodLabel : wallet.sep10Signer}
+                    <p className="text-[12px] text-on-surface-variant">
+                      Automatically recorded from Google Health
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={onOpenWalletModal}
-                    className="px-3.5 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-primary transition-colors whitespace-nowrap"
+                    onClick={() => onNavigate('activity-insights')}
+                    className="min-h-[36px] px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-on-surface text-[12px] font-semibold transition-colors shrink-0"
                   >
-                    Configure
+                    View All
                   </button>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="p-4 rounded-2xl bg-surface-container-low flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-primary-container text-on-primary flex items-center justify-center shrink-0">
-                        <span className="material-symbols-outlined text-[18px]">
-                          account_balance_wallet
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-on-surface font-mono-num truncate">
-                          {wallet.connected ? wallet.address : 'No Stellar wallet connected'}
-                        </div>
-                        <div className="text-[12px] text-on-surface-variant tabular-nums">
-                          {wallet.usdcBalance.toFixed(2)} USDC · {wallet.xlmBalance.toFixed(2)} XLM
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onOpenWalletModal}
-                      className="text-[12px] font-semibold text-primary hover:underline shrink-0"
-                    >
-                      {wallet.connected ? 'Connected' : 'Sign in'}
-                    </button>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-surface-container-low flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                          health.connected
-                            ? 'bg-primary-fixed text-on-primary-fixed'
-                            : 'bg-surface-container-high text-on-surface-variant'
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[18px]">monitor_heart</span>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-on-surface">
-                          Google Health API Stream
-                        </div>
-                        <div className="text-[12px] text-on-surface-variant">
-                          Last synced: {health.lastSyncedLabel}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onOpenWalletModal}
-                      className="text-[12px] font-semibold text-primary hover:underline shrink-0"
-                    >
-                      {health.connected ? 'Manage' : 'Connect'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Recent Verified Sessions */}
-              <div className="lg:col-span-7 bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-display text-[18px] font-semibold text-on-surface">
-                      Recent Verified Sessions
-                    </h3>
-                    <p className="text-[13px] text-on-surface-variant">
-                      Automatically logged from your connected Google Health stream
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={health.connected ? onSyncHealthNow : onOpenWalletModal}
-                      disabled={health.syncing}
-                      className="px-3.5 py-1.5 rounded-full bg-primary-fixed/50 hover:bg-primary-fixed text-on-primary-fixed text-[12px] font-semibold transition-colors whitespace-nowrap disabled:opacity-60"
-                    >
-                      {health.syncing
-                        ? 'Syncing...'
-                        : health.connected
-                          ? 'Sync Google Health'
-                          : 'Connect Health'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('activity-insights')}
-                      className="px-3.5 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface text-[12px] font-semibold transition-colors whitespace-nowrap"
-                    >
-                      View All
-                    </button>
-                  </div>
                 </div>
 
                 <div className="divide-y divide-outline-variant/30">
                   {sessions.slice(0, 3).map((session) => (
                     <div
                       key={session.id}
-                      className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-4"
+                      className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="text-[14px] font-semibold text-on-surface truncate">
@@ -476,10 +453,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <span>{session.type}</span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            {session.dateLabel} at {session.timeLabel}
+                            {session.dateLabel} · {session.timeLabel}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-num">{session.attestationHash}</span>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
@@ -494,26 +469,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ))}
                 </div>
               </div>
+
+              <div className="lg:col-span-4 bg-surface-container-lowest rounded-[1.75rem] p-5 sm:p-6 shadow-sm border border-outline-variant/25 flex flex-col justify-between gap-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-[17px] font-bold text-on-surface">
+                    Latest Proof Hash
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleCopyHash}
+                    className="min-h-[36px] px-2 text-[12px] font-semibold text-primary hover:underline"
+                  >
+                    {copiedHash ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <p className="text-[13px] text-on-surface-variant font-mono-num break-all">
+                  {latestSession?.attestationHash ?? '0x9f2a4b71...c81e'}
+                </p>
+                <div className="text-[12px] text-on-surface-variant">
+                  Mainnet oracle attestation ·{' '}
+                  <span className="font-semibold text-primary">
+                    {health.connected ? 'Background sync active' : 'Connect Health to verify'}
+                  </span>
+                </div>
+              </div>
             </div>
           )}
         </div>
       </div>
-
-      {/* Reopen Trigger (Visible only if modal is dismissed) */}
-      {blurred ? null : (
-        <div className="fixed bottom-6 right-6 z-30">
-          <button
-            type="button"
-            onClick={onOpenWalletModal}
-            className="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-primary text-on-primary text-[14px] font-semibold shadow-lg hover:opacity-95 active:scale-[0.98] transition-all"
-          >
-            <span className="material-symbols-outlined text-[20px]">
-              account_balance_wallet
-            </span>
-            <span>Open Wallet &amp; Health Sync</span>
-          </button>
-        </div>
-      )}
     </div>
   );
 };
