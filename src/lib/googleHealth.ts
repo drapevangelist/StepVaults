@@ -571,7 +571,18 @@ export async function fetchGoogleHealthSteps(
     res = await queryFitnessAggregate(accessToken, startTimeMillis, endTimeMillis, false);
   }
 
-  const json = (await res.json()) as GoogleFitAggregateResponse;
+  const rawText = await res.text();
+  let json: GoogleFitAggregateResponse = {};
+  if (rawText.trim()) {
+    try {
+      json = JSON.parse(rawText) as GoogleFitAggregateResponse;
+    } catch {
+      if (!res.ok) {
+        throw new Error(`Google Fitness API returned HTTP ${res.status}. Please try syncing again.`);
+      }
+      throw new Error('Google Fitness API returned an unexpected non-JSON response. Please retry.');
+    }
+  }
 
   if (!res.ok) {
     const apiMessage = json?.error?.message || `Google Fitness API returned ${res.status}`;

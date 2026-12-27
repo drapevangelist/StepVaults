@@ -310,14 +310,20 @@ export async function fetchHorizonBalances(
   }
   if (!res.ok) return null;
 
-  const data = (await res.json()) as {
+  let data: {
     balances?: Array<{
       asset_type: string;
       asset_code?: string;
       asset_issuer?: string;
       balance: string;
     }>;
-  };
+  } = {};
+  try {
+    const raw = await res.text();
+    data = raw.trim() ? (JSON.parse(raw) as typeof data) : {};
+  } catch {
+    return null;
+  }
 
   let xlm = 0;
   let usdc = 0;

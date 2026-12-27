@@ -206,12 +206,15 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
       !mobileHandoffParams &&
       health.connected &&
       sessionNonce &&
-      !signedAttestation &&
-      !signingAttestation
+      !signingAttestation &&
+      !attestationError &&
+      (!signedAttestation ||
+        signedAttestation.nonce !== sessionNonce.nonce ||
+        signedAttestation.steps !== dailySteps)
     ) {
       void buildSignedAttestation(sessionNonce, dailySteps, weeklyCadence, 'google_fit_oauth');
     }
-  }, [health.connected, sessionNonce?.nonce, dailySteps]);
+  }, [health.connected, sessionNonce?.nonce, dailySteps, signedAttestation?.nonce, signedAttestation?.steps]);
 
   const handleBrowserGoogleHealthSync = async () => {
     const bound = await ensureSessionNonce();
