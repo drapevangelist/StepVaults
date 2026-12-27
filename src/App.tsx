@@ -11,6 +11,7 @@ import {
   CadenceDay,
   ChallengeParticipant,
   DayCheckStatus,
+  FunnelRoute,
   HealthSyncState,
   LeaderboardEntry,
   LegalTopic,
@@ -18,7 +19,11 @@ import {
   NavView,
   NotificationItem,
   Sep10SignerName,
+  SessionNonceBinding,
+  SignedStepAttestation,
+  SignerType,
   StakeAsset,
+  StellarNetwork,
   WalletProviderId,
   WalletState,
 } from './types/stepvault';
@@ -46,7 +51,7 @@ import {
   clearVeilStoredKeys,
   connectWithVeilApp,
   fetchFreighterConnection,
-  fetchMainnetBalances,
+  fetchStellarBalances,
   formatShortStellarAddress,
   getMainnetVeilStorageAdapter,
   getPersistedWalletSession,
@@ -54,7 +59,7 @@ import {
   getVeilMainnetConfig,
   isValidStellarContractOrAccount,
   savePersistedWalletSession,
-  verifyMainnetContractExists,
+  verifyContractExists,
 } from './lib/veilWallet';
 import { calculateVaultSettlement } from './lib/vaultSettlement';
 import {
@@ -65,7 +70,9 @@ import {
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { OnboardingLanding } from './components/OnboardingLanding';
+import { FunnelGateView } from './components/FunnelGateView';
+import { FunnelSyncView } from './components/FunnelSyncView';
+import { FunnelStakeView } from './components/FunnelStakeView';
 import { WalletHealthModal } from './components/WalletHealthModal';
 import { DashboardView } from './components/DashboardView';
 import { MilestoneVaultsView } from './components/MilestoneVaultsView';
@@ -108,6 +115,27 @@ function formatWebAuthnOrVeilError(err: unknown): string {
   return msg;
 }
 
+function parseFunnelRouteFromLocation(): FunnelRoute {
+  if (typeof window === 'undefined') return '/';
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (pathname === '/sync') return '/sync';
+  if (pathname === '/stake') return '/stake';
+  if (pathname === '/app' || pathname === '/dashboard' || pathname === '/vaults') return '/app';
+  return '/';
+}
+
+function parseMobileHandoffFromLocation(): { nonce: string; wallet: string } | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const handoff = params.get('handoff');
+  const nonce = params.get('nonce')?.trim();
+  const wallet = params.get('wallet')?.trim();
+  if (handoff === '1' && nonce && wallet) {
+    return { nonce, wallet };
+  }
+  return null;
+}
+
 export default function App() {
   const initialPersistedWallet = useMemo(
     () => (typeof window !== 'undefined' ? getPersistedWalletSession() : null),
@@ -117,8 +145,19 @@ export default function App() {
     () => (typeof window !== 'undefined' ? getPersistedGoogleHealth() : null),
     []
   );
+  const mobileHandoffParams = useMemo(() => parseMobileHandoffFromLocation(), []);
 
-  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !initialPersistedWallet);
+  const [funnelRoute, setFunnelRoute] = useState<FunnelRoute>(() => {
+    if (mobileHandoffParams) return '/sync';
+    const pathRoute = parseFunnelRouteFromLocation();
+    if (pathRoute !== '/') return pathRoute;
+    return initialPersistedWallet?.hasActiveVault ? '/app' : '/';
+  });
+  const [hasActiveVault, setHasActiveVault] = useState<boolean>(
+    () => Boolean(initialPersistedWallet?.hasActiveVault)
+  );
+  const [sessionNonce, setSessionNonce] = useState<SessionNonceBinding | null>(null);
+  const [signedAttestation, setSignedAttestation] = useState<SignedStepAttestation | null>(null);
   const [activeView, setActiveView] = useState<NavView>('dashboard');
   const [walletModalOpen, setWalletModalOpen] = useState<boolean>(false);
   const [createChallengeOpen, setCreateChallengeOpen] = useState<boolean>(false);
@@ -131,6 +170,8 @@ export default function App() {
           ...INITIAL_WALLET_STATE,
           provider: initialPersistedWallet.provider,
           sep10Signer: initialPersistedWallet.sep10Signer,
+          signerType: initialPersistedWallet.signerType,
+          network: initialPersistedWallet.network,
           address: initialPersistedWallet.address,
           fullAddress: initialPersistedWallet.fullAddress,
           xlmBalance: initialPersistedWallet.xlmBalance,
@@ -148,6 +189,20 @@ export default function App() {
   const [creatorWalletAddress, setCreatorWalletAddress] = useState<string>(DEFAULT_CREATOR_WALLET);
   const [veilPending, setVeilPending] = useState<boolean>(false);
   const [veilError, setVeilError] = useState<string | null>(null);
+
+  const navigateFunnel = (nextRoute: FunnelRoute, replace = false) => {
+    setFunnelRoute(nextRoute);
+    if (typeof window !== 'undefined' && !mobileHandoffParams) {
+      const targetPath = nextRoute === '/app' ? '/app' : nextRoute;
+      if (window.location.pathname !== targetPath) {
+        if (replace) {
+          window.history.replaceState(null, '', targetPath);
+        } else {
+          window.history.pushState(null, '', targetPath);
+        }
+      }
+    }
+  };
 
   const [health, setHealth] = useState<HealthSyncState>(() =>
     initialPersistedHealth?.connected
@@ -187,15 +242,33 @@ export default function App() {
     [vaults, inspectedVaultId]
   );
 
-  const previewVault = useMemo(
-    () => vaults.find((v) => v.id === 'vault-five-day-friend') ?? vaults[0],
-    [vaults]
-  );
-
   const totalCreatorFeesUsdc = useMemo(
     () => vaults.reduce((sum, v) => sum + calculateVaultSettlement(v).creatorFeeUsdc, 0),
     [vaults]
   );
+
+  // Sync browser Back/Forward navigation with funnel routes
+  useEffect(() => {
+    const onPopState = () => {
+      setFunnelRoute(parseFunnelRouteFromLocation());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // URL Guard: /sync requires connected wallet, /stake requires connected wallet + signed attestation
+  useEffect(() => {
+    if (mobileHandoffParams) return;
+    if (funnelRoute === '/sync' && !wallet.connected) {
+      navigateFunnel('/', true);
+    } else if (funnelRoute === '/stake') {
+      if (!wallet.connected) {
+        navigateFunnel('/', true);
+      } else if (!signedAttestation) {
+        navigateFunnel('/sync', true);
+      }
+    }
+  }, [funnelRoute, wallet.connected, signedAttestation, mobileHandoffParams]);
 
   const userDisconnectedRef = useRef<boolean>(false);
   const veilNetworkConfig = useMemo(() => getVeilMainnetConfig(), []);
@@ -222,6 +295,7 @@ export default function App() {
         : 'Veil Passkey (Un-deployed)';
       setWallet((prev) => ({
         ...prev,
+        signerType: 'passkey',
         address: shortAddr,
         fullAddress: addr,
         connected: true,
@@ -233,6 +307,8 @@ export default function App() {
       savePersistedWalletSession({
         provider: 'veil',
         sep10Signer: wallet.sep10Signer,
+        signerType: 'passkey',
+        network: wallet.network,
         address: shortAddr,
         fullAddress: addr,
         xlmBalance: wallet.xlmBalance,
@@ -240,15 +316,19 @@ export default function App() {
         isDeployed: veilSdk.isDeployed,
         authMethodLabel: authLabel,
         connectionMode: 'veil-passkey',
+        hasActiveVault,
       });
-      void syncMainnetBalances(addr);
+      void syncMainnetBalances(addr, wallet.network);
     }
   }, [veilSdk.address, veilSdk.isDeployed, wallet.connected, wallet.provider]);
 
-  // Refresh persisted Mainnet wallet balances silently on startup
+  // Refresh persisted wallet balances silently on startup
   useEffect(() => {
     if (initialPersistedWallet?.fullAddress) {
-      void syncMainnetBalances(initialPersistedWallet.fullAddress);
+      void syncMainnetBalances(
+        initialPersistedWallet.fullAddress,
+        initialPersistedWallet.network
+      );
     }
   }, [initialPersistedWallet]);
 
@@ -383,9 +463,12 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeView]);
 
-  const syncMainnetBalances = async (address: string) => {
+  const syncMainnetBalances = async (
+    address: string,
+    targetNetwork: StellarNetwork = wallet.network
+  ) => {
     try {
-      const bal = await fetchMainnetBalances(address);
+      const bal = await fetchStellarBalances(address, targetNetwork);
       if (bal.exists) {
         setWallet((prev) => ({
           ...prev,
@@ -397,6 +480,7 @@ export default function App() {
         if (existingSnapshot && existingSnapshot.fullAddress === address) {
           savePersistedWalletSession({
             ...existingSnapshot,
+            network: targetNetwork,
             xlmBalance: bal.xlm,
             usdcBalance: bal.usdc,
             isDeployed: true,
@@ -408,11 +492,36 @@ export default function App() {
     }
   };
 
-  const handleSelectWalletProvider = (provider: WalletProviderId) => {
+  const handleSelectNetwork = (nextNetwork: StellarNetwork) => {
+    if (nextNetwork === wallet.network) return;
+    setVeilError(null);
+    setSessionNonce(null);
+    setSignedAttestation(null);
+    setWallet((prev) => ({
+      ...prev,
+      network: nextNetwork,
+    }));
+    const existingSnapshot = getPersistedWalletSession();
+    if (existingSnapshot) {
+      savePersistedWalletSession({
+        ...existingSnapshot,
+        network: nextNetwork,
+      });
+    }
+    if (wallet.connected && wallet.fullAddress) {
+      void syncMainnetBalances(wallet.fullAddress, nextNetwork);
+    }
+  };
+
+  const handleSelectWalletProvider = (
+    provider: WalletProviderId,
+    signerTypeOverride?: SignerType
+  ) => {
     setVeilError(null);
     setWallet((prev) => ({
       ...prev,
       provider,
+      signerType: signerTypeOverride ?? (provider === 'veil' ? 'veil-app' : 'extension'),
       authMethodLabel:
         provider === 'veil' ? 'Veil Mainnet Ready' : `${prev.sep10Signer} Ready`,
     }));
@@ -423,12 +532,13 @@ export default function App() {
     setWallet((prev) => ({
       ...prev,
       provider: 'sep10',
+      signerType: 'extension',
       sep10Signer,
       authMethodLabel: `${sep10Signer} Ready`,
     }));
   };
 
-  // Synchronous popup trigger inside click gesture for existing app.useveilapp.xyz Mainnet wallets
+  // Synchronous popup trigger inside click gesture for existing app.useveilapp.xyz wallets
   const handleVeilAppConnect = () => {
     setVeilError(null);
     userDisconnectedRef.current = false;
@@ -449,23 +559,25 @@ export default function App() {
           return;
         }
         const netLower = (res.network ?? '').toLowerCase();
-        if (netLower.includes('test')) {
+        if (wallet.network === 'Stellar Mainnet' && netLower.includes('test')) {
           setVeilError(
-            'Your Veil session returned a Testnet wallet. Switch Veil to Stellar Mainnet and reconnect.'
+            'Your Veil session returned a Testnet wallet. Switch the network toggle to Testnet or switch Veil to Stellar Mainnet.'
           );
           return;
         }
 
-        const bal = await fetchMainnetBalances(addr).catch(() => ({
+        const bal = await fetchStellarBalances(addr, wallet.network).catch(() => ({
           xlm: 0,
           usdc: 0,
           exists: true,
         }));
 
         const shortAddr = formatShortStellarAddress(addr);
+        const label = `Veil App (${wallet.network === 'Stellar Testnet' ? 'Testnet' : 'Mainnet'})`;
         setWallet((prev) => ({
           ...prev,
           provider: 'veil',
+          signerType: 'veil-app',
           address: shortAddr,
           fullAddress: addr,
           xlmBalance: bal.xlm,
@@ -474,25 +586,28 @@ export default function App() {
           isRealSession: true,
           isDeployed: bal.exists,
           connectionMode: 'veil-connect',
-          authMethodLabel: 'Veil App (Mainnet)',
+          authMethodLabel: label,
         }));
 
         savePersistedWalletSession({
           provider: 'veil',
           sep10Signer: wallet.sep10Signer,
+          signerType: 'veil-app',
+          network: wallet.network,
           address: shortAddr,
           fullAddress: addr,
           xlmBalance: bal.xlm,
           usdcBalance: bal.usdc,
           isDeployed: bal.exists,
-          authMethodLabel: 'Veil App (Mainnet)',
+          authMethodLabel: label,
           connectionMode: 'veil-connect',
+          hasActiveVault,
         });
 
         setNotifications((prev) => [
           {
             id: `notif-${Date.now()}`,
-            title: 'Veil Mainnet Wallet Connected',
+            title: `Veil ${wallet.network === 'Stellar Testnet' ? 'Testnet' : 'Mainnet'} Wallet Connected`,
             detail: `Connected ${shortAddr} via Veil App (${bal.usdc.toFixed(
               2
             )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
@@ -502,6 +617,10 @@ export default function App() {
           },
           ...prev,
         ]);
+
+        if (funnelRoute === '/') {
+          navigateFunnel('/sync');
+        }
       })
       .catch((err) => {
         setVeilError(formatWebAuthnOrVeilError(err));
@@ -523,14 +642,14 @@ export default function App() {
       if (!result?.walletAddress) {
         setVeilError(
           veilSdk.error ||
-            'No deployed Veil Mainnet passkey wallet found on this device. Click "Sign in with Veil App" to link your existing wallet or verify its C... address.'
+            'No deployed Veil Mainnet passkey wallet found on this device. Click "Connect Veil Wallet" to link your existing wallet or verify its C... address.'
         );
         return;
       }
 
       const addr = result.walletAddress;
       const shortAddr = formatShortStellarAddress(addr);
-      const bal = await fetchMainnetBalances(addr).catch(() => ({
+      const bal = await fetchStellarBalances(addr, wallet.network).catch(() => ({
         xlm: 0,
         usdc: 0,
         exists: true,
@@ -538,6 +657,7 @@ export default function App() {
       setWallet((prev) => ({
         ...prev,
         provider: 'veil',
+        signerType: 'passkey',
         address: shortAddr,
         fullAddress: addr,
         xlmBalance: bal.xlm,
@@ -552,6 +672,8 @@ export default function App() {
       savePersistedWalletSession({
         provider: 'veil',
         sep10Signer: wallet.sep10Signer,
+        signerType: 'passkey',
+        network: wallet.network,
         address: shortAddr,
         fullAddress: addr,
         xlmBalance: bal.xlm,
@@ -559,19 +681,24 @@ export default function App() {
         isDeployed: true,
         authMethodLabel: 'Veil Passkey (Mainnet)',
         connectionMode: 'veil-passkey',
+        hasActiveVault,
       });
 
       setNotifications((prev) => [
         {
           id: `notif-${Date.now()}`,
           title: 'Veil Passkey Verified',
-          detail: `Signed in via Mainnet passkey (${shortAddr}).`,
+          detail: `Signed in via passkey (${shortAddr}).`,
           timestamp: 'Just now',
           read: false,
           kind: 'vault',
         },
         ...prev,
       ]);
+
+      if (funnelRoute === '/') {
+        navigateFunnel('/sync');
+      }
     } catch (err) {
       setVeilError(formatWebAuthnOrVeilError(err));
     } finally {
@@ -589,8 +716,7 @@ export default function App() {
       const addr = reg.walletAddress;
       const shortAddr = formatShortStellarAddress(addr);
 
-      // Check if this deterministic Mainnet address is already deployed on-chain
-      const bal = await fetchMainnetBalances(addr).catch(() => ({
+      const bal = await fetchStellarBalances(addr, wallet.network).catch(() => ({
         xlm: 0,
         usdc: 0,
         exists: false,
@@ -602,6 +728,7 @@ export default function App() {
       setWallet((prev) => ({
         ...prev,
         provider: 'veil',
+        signerType: 'passkey',
         address: shortAddr,
         fullAddress: addr,
         connected: true,
@@ -616,6 +743,8 @@ export default function App() {
       savePersistedWalletSession({
         provider: 'veil',
         sep10Signer: wallet.sep10Signer,
+        signerType: 'passkey',
+        network: wallet.network,
         address: shortAddr,
         fullAddress: addr,
         xlmBalance: bal.xlm,
@@ -623,19 +752,24 @@ export default function App() {
         isDeployed: bal.exists,
         authMethodLabel: authLabel,
         connectionMode: 'veil-passkey',
+        hasActiveVault,
       });
 
       setNotifications((prev) => [
         {
           id: `notif-${Date.now()}`,
-          title: 'Veil Mainnet Passkey Created',
-          detail: `Derived deterministic Mainnet wallet ${shortAddr}.`,
+          title: 'Veil Passkey Created',
+          detail: `Derived deterministic wallet ${shortAddr}.`,
           timestamp: 'Just now',
           read: false,
           kind: 'vault',
         },
         ...prev,
       ]);
+
+      if (funnelRoute === '/') {
+        navigateFunnel('/sync');
+      }
     } catch (err) {
       setVeilError(formatWebAuthnOrVeilError(err));
     } finally {
@@ -648,24 +782,26 @@ export default function App() {
     userDisconnectedRef.current = false;
     const trimmed = rawAddress.trim();
     if (!isValidStellarContractOrAccount(trimmed)) {
-      setVeilError('Please enter a valid Stellar Mainnet contract (C...) or account (G...) address.');
+      setVeilError(`Please enter a valid ${wallet.network} contract (C...) or account (G...) address.`);
       return false;
     }
     setVeilPending(true);
     try {
       if (trimmed.startsWith('C')) {
-        const exists = await verifyMainnetContractExists(trimmed);
+        const exists = await verifyContractExists(trimmed, wallet.network);
         if (!exists) {
           setVeilError(
-            'That C... contract was not found on Stellar Mainnet. Confirm your wallet is deployed on Mainnet.'
+            `That C... contract was not found on ${wallet.network}. Confirm your wallet is deployed on ${wallet.network}.`
           );
           return false;
         }
-        const bal = await fetchMainnetBalances(trimmed);
+        const bal = await fetchStellarBalances(trimmed, wallet.network);
         const shortAddr = formatShortStellarAddress(trimmed);
+        const label = `Veil Contract (${wallet.network === 'Stellar Testnet' ? 'Testnet' : 'Mainnet'})`;
         setWallet((prev) => ({
           ...prev,
           provider: 'veil',
+          signerType: 'address',
           address: shortAddr,
           fullAddress: trimmed,
           xlmBalance: bal.xlm,
@@ -674,43 +810,49 @@ export default function App() {
           isRealSession: true,
           isDeployed: true,
           connectionMode: 'address',
-          authMethodLabel: 'Veil Contract (Mainnet)',
+          authMethodLabel: label,
         }));
         savePersistedWalletSession({
           provider: 'veil',
           sep10Signer: wallet.sep10Signer,
+          signerType: 'address',
+          network: wallet.network,
           address: shortAddr,
           fullAddress: trimmed,
           xlmBalance: bal.xlm,
           usdcBalance: bal.usdc,
           isDeployed: true,
-          authMethodLabel: 'Veil Contract (Mainnet)',
+          authMethodLabel: label,
           connectionMode: 'address',
+          hasActiveVault,
         });
         setNotifications((prev) => [
           {
             id: `notif-${Date.now()}`,
-            title: 'Mainnet Contract Verified',
-            detail: `Verified ${shortAddr} on Stellar Mainnet (${bal.usdc.toFixed(
-              2
-            )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
+            title: `${wallet.network} Contract Verified`,
+            detail: `Verified ${shortAddr} (${bal.usdc.toFixed(2)} USDC · ${bal.xlm.toFixed(2)} XLM).`,
             timestamp: 'Just now',
             read: false,
             kind: 'vault',
           },
           ...prev,
         ]);
+        if (funnelRoute === '/') {
+          navigateFunnel('/sync');
+        }
         return true;
       } else {
-        const bal = await fetchMainnetBalances(trimmed);
+        const bal = await fetchStellarBalances(trimmed, wallet.network);
         if (!bal.exists) {
-          setVeilError('Account not found or unfunded on Stellar Mainnet Horizon.');
+          setVeilError(`Account not found or unfunded on ${wallet.network} Horizon.`);
           return false;
         }
         const shortAddr = formatShortStellarAddress(trimmed);
+        const label = `Stellar Account (${wallet.network === 'Stellar Testnet' ? 'Testnet' : 'Mainnet'})`;
         setWallet((prev) => ({
           ...prev,
           provider: 'sep10',
+          signerType: 'address',
           address: shortAddr,
           fullAddress: trimmed,
           xlmBalance: bal.xlm,
@@ -719,32 +861,36 @@ export default function App() {
           isRealSession: true,
           isDeployed: true,
           connectionMode: 'address',
-          authMethodLabel: 'Stellar Account (Mainnet)',
+          authMethodLabel: label,
         }));
         savePersistedWalletSession({
           provider: 'sep10',
           sep10Signer: wallet.sep10Signer,
+          signerType: 'address',
+          network: wallet.network,
           address: shortAddr,
           fullAddress: trimmed,
           xlmBalance: bal.xlm,
           usdcBalance: bal.usdc,
           isDeployed: true,
-          authMethodLabel: 'Stellar Account (Mainnet)',
+          authMethodLabel: label,
           connectionMode: 'address',
+          hasActiveVault,
         });
         setNotifications((prev) => [
           {
             id: `notif-${Date.now()}`,
-            title: 'Mainnet Account Verified',
-            detail: `Verified ${shortAddr} on Stellar Mainnet (${bal.usdc.toFixed(
-              2
-            )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
+            title: `${wallet.network} Account Verified`,
+            detail: `Verified ${shortAddr} (${bal.usdc.toFixed(2)} USDC · ${bal.xlm.toFixed(2)} XLM).`,
             timestamp: 'Just now',
             read: false,
             kind: 'vault',
           },
           ...prev,
         ]);
+        if (funnelRoute === '/') {
+          navigateFunnel('/sync');
+        }
         return true;
       }
     } catch (err) {
@@ -783,21 +929,31 @@ export default function App() {
     setVeilPending(true);
     try {
       const { publicKey, networkPassphrase, networkName } = await fetchFreighterConnection();
+      const expectedPassphrase =
+        wallet.network === 'Stellar Testnet' ? Networks.TESTNET : Networks.PUBLIC;
+      const isFreighterTestnet =
+        networkPassphrase === Networks.TESTNET ||
+        Boolean(networkName && networkName.toLowerCase().includes('test'));
+
       if (
-        (networkPassphrase && networkPassphrase !== Networks.PUBLIC) ||
-        (networkName && networkName.toLowerCase().includes('test'))
+        (wallet.network === 'Stellar Mainnet' && isFreighterTestnet) ||
+        (wallet.network === 'Stellar Testnet' &&
+          networkPassphrase &&
+          networkPassphrase !== expectedPassphrase)
       ) {
         setVeilError(
-          'Freighter is currently set to Testnet. Switch Freighter to Stellar Mainnet (PUBLIC) and reconnect.'
+          `Freighter network does not match ${wallet.network}. Switch Freighter or toggle the network pill above and reconnect.`
         );
         return;
       }
-      const bal = await fetchMainnetBalances(publicKey);
+
+      const bal = await fetchStellarBalances(publicKey, wallet.network);
       const shortAddr = formatShortStellarAddress(publicKey);
-      const authLabel = `${wallet.sep10Signer} (Mainnet)`;
+      const authLabel = `${wallet.sep10Signer} (${wallet.network === 'Stellar Testnet' ? 'Testnet' : 'Mainnet'})`;
       setWallet((prev) => ({
         ...prev,
         provider: 'sep10',
+        signerType: 'extension',
         address: shortAddr,
         fullAddress: publicKey,
         xlmBalance: bal.xlm,
@@ -811,6 +967,8 @@ export default function App() {
       savePersistedWalletSession({
         provider: 'sep10',
         sep10Signer: wallet.sep10Signer,
+        signerType: 'extension',
+        network: wallet.network,
         address: shortAddr,
         fullAddress: publicKey,
         xlmBalance: bal.xlm,
@@ -818,7 +976,12 @@ export default function App() {
         isDeployed: bal.exists,
         authMethodLabel: authLabel,
         connectionMode: 'sep10',
+        hasActiveVault,
       });
+
+      if (funnelRoute === '/') {
+        navigateFunnel('/sync');
+      }
     } catch (err) {
       setVeilError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -829,12 +992,16 @@ export default function App() {
   const handleDisconnectWallet = () => {
     userDisconnectedRef.current = true;
     setVeilError(null);
+    setSessionNonce(null);
+    setSignedAttestation(null);
     clearVeilStoredKeys();
     setWallet((prev) => ({
       ...INITIAL_WALLET_STATE,
       provider: prev.provider,
       sep10Signer: prev.sep10Signer,
+      network: prev.network,
     }));
+    navigateFunnel('/');
   };
 
   const applyGoogleHealthSteps = (
@@ -1083,12 +1250,14 @@ export default function App() {
           ? Math.max(0, Number((prev.xlmBalance - xlmAmount).toFixed(2)))
           : prev.xlmBalance,
     }));
+    setHasActiveVault(true);
     const existingSnapshot = getPersistedWalletSession();
     if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
       savePersistedWalletSession({
         ...existingSnapshot,
         usdcBalance: nextUsdcBalance,
         xlmBalance: nextXlmBalance,
+        hasActiveVault: true,
       });
     }
     setVaults((prev) =>
@@ -1472,6 +1641,9 @@ export default function App() {
     setCreatorWalletAddress(DEFAULT_CREATOR_WALLET);
     setInspectedVaultId(null);
     setCreateChallengeOpen(false);
+    setHasActiveVault(false);
+    setSessionNonce(null);
+    setSignedAttestation(null);
     setHealth(INITIAL_HEALTH_STATE);
     setDailySteps(8420);
     setDailyStepGoal(10000);
@@ -1482,30 +1654,99 @@ export default function App() {
     setNotifications(INITIAL_NOTIFICATIONS);
     setActiveView('dashboard');
     setWalletModalOpen(false);
-    setShowOnboarding(true);
+    navigateFunnel('/');
   };
 
-  if (showOnboarding) {
+  if (funnelRoute === '/') {
     return (
-      <OnboardingLanding
+      <FunnelGateView
         wallet={wallet}
-        health={health}
-        previewVault={previewVault}
         veilPending={veilPending}
         veilError={veilError}
+        hasActiveVault={hasActiveVault}
+        onSelectNetwork={handleSelectNetwork}
         onSelectWalletProvider={handleSelectWalletProvider}
         onSelectSep10Signer={handleSelectSep10Signer}
         onVeilAppConnect={handleVeilAppConnect}
         onVeilSignIn={handleVeilSignIn}
         onVeilRegister={handleVeilRegister}
         onVeilConnectAddress={handleVeilConnectAddress}
-        onDisconnectWallet={handleDisconnectWallet}
         onConnectFreighter={handleConnectFreighter}
+        onDisconnectWallet={handleDisconnectWallet}
+        onContinueToSync={() => navigateFunnel('/sync')}
+        onResumeActiveVault={() => {
+          setActiveView('milestone-vaults');
+          navigateFunnel('/app');
+        }}
+      />
+    );
+  }
+
+  if (funnelRoute === '/sync') {
+    return (
+      <FunnelSyncView
+        wallet={wallet}
+        health={health}
+        dailySteps={dailySteps}
+        dailyStepGoal={dailyStepGoal}
+        weeklyCadence={weeklyCadence}
+        sessionNonce={sessionNonce}
+        signedAttestation={signedAttestation}
+        hasActiveVault={hasActiveVault}
+        mobileHandoffParams={mobileHandoffParams}
+        onSelectNetwork={handleSelectNetwork}
+        onSessionBound={setSessionNonce}
+        onAttestationSigned={setSignedAttestation}
+        onReceiveHandoffSteps={(todayVal, buckets) => {
+          applyGoogleHealthSteps(
+            todayVal,
+            buckets,
+            health.userName || 'Android Health Walker',
+            health.userEmail,
+            health.userPhotoUrl,
+            { lastSyncedLabel: 'Just now', needsTokenRefresh: false }
+          );
+        }}
         onConnectGoogleHealth={() => handleConnectGoogleHealth()}
-        onDisconnectGoogleHealth={handleDisconnectGoogleHealth}
-        onEnterHomescreen={() => {
-          setShowOnboarding(false);
-          setWalletModalOpen(false);
+        onSyncGoogleHealthNow={handleSyncGoogleHealthNow}
+        onBackToGate={() => navigateFunnel('/')}
+        onContinueToStake={() => navigateFunnel('/stake')}
+        onResumeActiveVault={() => {
+          setActiveView('milestone-vaults');
+          navigateFunnel('/app');
+        }}
+      />
+    );
+  }
+
+  if (funnelRoute === '/stake' && signedAttestation) {
+    return (
+      <FunnelStakeView
+        wallet={wallet}
+        vaults={vaults}
+        signedAttestation={signedAttestation}
+        xlmPriceUsd={xlmPriceUsd}
+        creatorWalletAddress={creatorWalletAddress}
+        hasActiveVault={hasActiveVault}
+        onSelectNetwork={handleSelectNetwork}
+        onBackToGate={() => navigateFunnel('/')}
+        onBackToSync={() => navigateFunnel('/sync')}
+        onVeilVerifySignature={handleVeilVerifySignature}
+        onStakeSuccess={(vaultId, amountUsdc, asset) => {
+          handleStakeInVault(vaultId, amountUsdc, asset);
+          setHasActiveVault(true);
+          const existingSnapshot = getPersistedWalletSession();
+          if (existingSnapshot) {
+            savePersistedWalletSession({
+              ...existingSnapshot,
+              hasActiveVault: true,
+            });
+          }
+        }}
+        onEnterDashboard={(vaultId) => {
+          setActiveView('milestone-vaults');
+          if (vaultId) setInspectedVaultId(vaultId);
+          navigateFunnel('/app');
         }}
       />
     );

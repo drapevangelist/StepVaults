@@ -1,0 +1,617 @@
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  CadenceDay,
+  HealthSyncState,
+  SessionNonceBinding,
+  SignedStepAttestation,
+  StellarNetwork,
+  WalletState,
+} from '../types/stepvault';
+import {
+  pollSessionHandoffStatus,
+  requestSessionNonce,
+  signStepAttestation,
+  submitMobileHandoffSteps,
+} from '../lib/funnelApi';
+import { getGoogleHealthAccessToken } from '../lib/googleHealth';
+import { FunnelStepperHeader } from './FunnelStepperHeader';
+
+interface FunnelSyncViewProps {
+  wallet: WalletState;
+  health: HealthSyncState;
+  dailySteps: number;
+  dailyStepGoal: number;
+  weeklyCadence: CadenceDay[];
+  sessionNonce: SessionNonceBinding | null;
+  signedAttestation: SignedStepAttestation | null;
+  hasActiveVault: boolean;
+  mobileHandoffParams: { nonce: string; wallet: string } | null;
+  onSelectNetwork: (network: StellarNetwork) => void;
+  onSessionBound: (binding: SessionNonceBinding) => void;
+  onAttestationSigned: (attestation: SignedStepAttestation) => void;
+  onReceiveHandoffSteps: (todaySteps: number, buckets: CadenceDay[]) => void;
+  onConnectGoogleHealth: () => Promise<void>;
+  onSyncGoogleHealthNow: () => Promise<void>;
+  onBackToGate: () => void;
+  onContinueToStake: () => void;
+  onResumeActiveVault: () => void;
+}
+
+export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
+  wallet,
+  health,
+  dailySteps,
+  dailyStepGoal,
+  weeklyCadence,
+  sessionNonce,
+  signedAttestation,
+  hasActiveVault,
+  mobileHandoffParams,
+  onSelectNetwork,
+  onSessionBound,
+  onAttestationSigned,
+  onReceiveHandoffSteps,
+  onConnectGoogleHealth,
+  onSyncGoogleHealthNow,
+  onBackToGate,
+  onContinueToStake,
+  onResumeActiveVault,
+}) => {
+  const [bindingLoading, setBindingLoading] = useState(false);
+  const [bindingError, setBindingError] = useState<string | null>(null);
+  const [signingAttestation, setSigningAttestation] = useState(false);
+  const [attestationError, setAttestationError] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [showQrPanel, setShowQrPanel] = useState(false);
+  const [handoffState, setHandoffState] = useState<'idle' | 'polling' | 'received'>('idle');
+  const [mobileSent, setMobileSent] = useState(false);
+  const [mobileSubmitting, setMobileSubmitting] = useState(false);
+
+  // Bind short-lived session nonce on backend once wallet is present
+  const ensureSessionNonce = async (forceRefresh = false): Promise<SessionNonceBinding | null> => {
+    if (!wallet.connected || !wallet.fullAddress) return null;
+    if (
+      !forceRefresh &&
+      sessionNonce &&
+      sessionNonce.walletAddress === wallet.fullAddress &&
+      sessionNonce.network === wallet.network &&
+      sessionNonce.expiresAt > Date.now() + 30_000
+    ) {
+      return sessionNonce;
+    }
+
+    setBindingLoading(true);
+    setBindingError(null);
+    try {
+      const bound = await requestSessionNonce({
+        walletAddress: wallet.fullAddress,
+        signerType: wallet.signerType,
+        network: wallet.network,
+      });
+      onSessionBound(bound);
+      return bound;
+    } catch (err) {
+      setBindingError(err instanceof Error ? err.message : 'Unable to bind wallet session.');
+      return null;
+    } finally {
+      setBindingLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!mobileHandoffParams && wallet.connected && wallet.fullAddress) {
+      void ensureSessionNonce();
+    }
+  }, [wallet.connected, wallet.fullAddress, wallet.network]);
+
+  // Generate QR code image data URL whenever handoffUrl is available
+  useEffect(() => {
+    if (!sessionNonce?.handoffUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+    let active = true;
+    void QRCode.toDataURL(sessionNonce.handoffUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#003c2a', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionNonce?.handoffUrl]);
+
+  // Desktop polling loop while QR handoff panel is open and waiting
+  useEffect(() => {
+    if (!showQrPanel || !sessionNonce || !wallet.fullAddress || handoffState === 'received') {
+      return;
+    }
+    setHandoffState('polling');
+    const timer = window.setInterval(() => {
+      void pollSessionHandoffStatus(sessionNonce.nonce, wallet.fullAddress)
+        .then(async (status) => {
+          if (status.handoffStatus === 'received' && status.handoffData) {
+            setHandoffState('received');
+            const convertedBuckets: CadenceDay[] = status.handoffData.dailyBuckets.map((b, i) => ({
+              day: b.date.slice(0, 3) || `D${i + 1}`,
+              date: b.date,
+              steps: b.steps,
+              cadenceSpm: b.cadenceSpm || 110,
+              distanceKm: Number((b.steps * 0.00076).toFixed(1)),
+              attested: b.steps > 0,
+            }));
+            onReceiveHandoffSteps(status.handoffData.todaySteps, convertedBuckets);
+            await buildSignedAttestation(
+              sessionNonce,
+              status.handoffData.todaySteps,
+              convertedBuckets,
+              status.handoffData.source
+            );
+          }
+        })
+        .catch(() => {
+          // Keep polling quietly until nonce expires or user refreshes
+        });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [showQrPanel, sessionNonce?.nonce, wallet.fullAddress, handoffState]);
+
+  const buildSignedAttestation = async (
+    bound: SessionNonceBinding,
+    stepsToday: number,
+    buckets: CadenceDay[],
+    source: 'google_fit_oauth' | 'android_health_connect'
+  ) => {
+    setSigningAttestation(true);
+    setAttestationError(null);
+    try {
+      const signed = await signStepAttestation({
+        nonce: bound.nonce,
+        walletAddress: bound.walletAddress,
+        network: bound.network,
+        vaultId: 'vault-five-day-friend',
+        dailyStepTarget: dailyStepGoal,
+        source,
+        dailyBuckets: buckets.map((b, idx) => ({
+          dayIndex: idx,
+          date: b.date,
+          day: b.day,
+          steps: b.steps,
+          cadenceSpm: b.cadenceSpm,
+        })),
+        todaySteps: stepsToday,
+        googleAccessToken:
+          source === 'google_fit_oauth' ? getGoogleHealthAccessToken() : undefined,
+      });
+      onAttestationSigned(signed);
+    } catch (err) {
+      setAttestationError(
+        err instanceof Error ? err.message : 'Unable to sign step attestation payload.'
+      );
+    } finally {
+      setSigningAttestation(false);
+    }
+  };
+
+  // Automatically request signed attestation whenever browser Google Health completes or refreshes
+  useEffect(() => {
+    if (
+      !mobileHandoffParams &&
+      health.connected &&
+      sessionNonce &&
+      !signedAttestation &&
+      !signingAttestation
+    ) {
+      void buildSignedAttestation(sessionNonce, dailySteps, weeklyCadence, 'google_fit_oauth');
+    }
+  }, [health.connected, sessionNonce?.nonce, dailySteps]);
+
+  const handleBrowserGoogleHealthSync = async () => {
+    const bound = await ensureSessionNonce();
+    if (!bound) return;
+    if (health.connected && getGoogleHealthAccessToken()) {
+      await onSyncGoogleHealthNow();
+    } else {
+      await onConnectGoogleHealth();
+    }
+  };
+
+  const handleSendMobileHandoff = async () => {
+    if (!mobileHandoffParams) return;
+    setMobileSubmitting(true);
+    setBindingError(null);
+    try {
+      await submitMobileHandoffSteps({
+        nonce: mobileHandoffParams.nonce,
+        walletAddress: mobileHandoffParams.wallet,
+        todaySteps: dailySteps,
+        dailyBuckets: weeklyCadence.map((b, idx) => ({
+          dayIndex: idx,
+          date: b.date,
+          steps: b.steps,
+          cadenceSpm: b.cadenceSpm,
+        })),
+        source: 'android_health_connect',
+        deviceLabel: 'Android Health Connect Companion',
+      });
+      setMobileSent(true);
+    } catch (err) {
+      setBindingError(
+        err instanceof Error ? err.message : 'Could not push steps to desktop session.'
+      );
+    } finally {
+      setMobileSubmitting(false);
+    }
+  };
+
+  // Mobile Companion QR Handoff Sub-view
+  if (mobileHandoffParams) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-surface text-on-surface flex flex-col justify-center px-5 py-8">
+        <div className="max-w-md mx-auto w-full bg-surface-container-lowest rounded-[1.75rem] border border-outline-variant/35 p-6 shadow-sm flex flex-col gap-5">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
+              Android Health Connect Handoff
+            </span>
+            <h1 className="font-display text-[22px] font-bold text-on-surface mt-1">
+              Sync steps to your desktop session
+            </h1>
+            <p className="text-[13px] text-on-surface-variant mt-1">
+              Bound wallet:{' '}
+              <span className="font-mono-num font-semibold text-on-surface">
+                {mobileHandoffParams.wallet.slice(0, 6)}...{mobileHandoffParams.wallet.slice(-4)}
+              </span>
+            </p>
+          </div>
+
+          {!health.connected ? (
+            <button
+              type="button"
+              disabled={health.syncing}
+              onClick={onConnectGoogleHealth}
+              className="w-full min-h-[50px] px-4 rounded-xl bg-primary text-on-primary text-[14px] font-semibold"
+            >
+              {health.syncing ? 'Reading Health Data...' : 'Read Google Health / Fit'}
+            </button>
+          ) : (
+            <div className="rounded-xl bg-surface-container-low p-4 text-[13px] tabular-nums">
+              <div className="font-semibold text-on-surface">
+                Today’s steps: {dailySteps.toLocaleString()}
+              </div>
+              <div className="text-on-surface-variant mt-0.5">
+                {weeklyCadence.length} days verified from {health.userEmail || 'Health Connect'}
+              </div>
+            </div>
+          )}
+
+          {mobileSent ? (
+            <div className="rounded-xl bg-primary-fixed/45 p-4 text-[13px] font-semibold text-on-primary-fixed">
+              Steps sent! Your desktop browser will advance automatically.
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={mobileSubmitting}
+              onClick={handleSendMobileHandoff}
+              className="w-full min-h-[50px] px-4 rounded-xl bg-primary text-on-primary text-[14px] font-semibold disabled:opacity-60"
+            >
+              {mobileSubmitting ? 'Sending...' : 'Send Steps to Desktop Session'}
+            </button>
+          )}
+
+          {bindingError && (
+            <div className="rounded-xl bg-error-container text-on-error-container p-3 text-[12px]">
+              {bindingError}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-[100dvh] w-full bg-surface text-on-surface flex flex-col">
+      <FunnelStepperHeader
+        currentRoute="/sync"
+        walletConnected={wallet.connected}
+        attestationReady={Boolean(signedAttestation)}
+        network={wallet.network}
+        onSelectNetwork={onSelectNetwork}
+        onNavigateFunnel={(route) => {
+          if (route === '/') onBackToGate();
+          if (route === '/stake' && signedAttestation) onContinueToStake();
+        }}
+        canResumeDashboard={hasActiveVault}
+        onResumeDashboard={onResumeActiveVault}
+      />
+
+      <main className="flex-1 w-full max-w-5xl mx-auto px-5 sm:px-8 py-8 sm:py-12 flex flex-col gap-6">
+        {/* Session Binding Banner */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <div className="text-[12px] font-medium text-on-surface-variant flex flex-wrap items-center gap-2 tabular-nums">
+              <span>Step 2 of 3 · Verify</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num text-on-surface">{wallet.address}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {sessionNonce
+                  ? `Session nonce ${sessionNonce.nonce.slice(0, 8)}...`
+                  : bindingLoading
+                    ? 'Binding session nonce...'
+                    : 'Session unbound'}
+              </span>
+            </div>
+            <h1 className="font-display text-[28px] sm:text-[34px] leading-[1.15] font-bold tracking-[-0.02em] text-on-surface mt-1">
+              Sync &amp; sign your step window
+            </h1>
+            <p className="text-[14px] sm:text-[15px] text-on-surface-variant mt-1 max-w-2xl">
+              Pair your connected wallet to a short-lived nonce, verify your step count via Google
+              Health or Android Health Connect, and preview the signed attestation before staking.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void ensureSessionNonce(true)}
+            disabled={bindingLoading}
+            className="min-h-[40px] px-4 rounded-xl bg-surface-container-low hover:bg-surface-container text-[13px] font-semibold text-on-surface whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            {bindingLoading ? 'Binding...' : 'Refresh Nonce'}
+          </button>
+        </div>
+
+        {(bindingError || health.error || attestationError) && (
+          <div className="rounded-2xl bg-error-container text-on-error-container px-4 py-3 text-[13px] flex items-start gap-2">
+            <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">error</span>
+            <span>{bindingError || health.error || attestationError}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: Google Health OAuth + Android Health Connect QR Handoff */}
+          <section className="lg:col-span-6 bg-surface-container-lowest rounded-[1.75rem] border border-outline-variant/35 p-6 sm:p-7 shadow-sm flex flex-col gap-5">
+            <div>
+              <h2 className="font-display text-[19px] font-bold text-on-surface">
+                1. Pull verified step telemetry
+              </h2>
+              <p className="text-[13px] text-on-surface-variant mt-1 leading-relaxed">
+                Web browsers cannot read on-device Android Health Connect directly. Sync with
+                Google Health OAuth here, or hand off to your Android phone via QR / deep link.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={health.syncing || bindingLoading || !sessionNonce}
+              onClick={handleBrowserGoogleHealthSync}
+              className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-primary text-on-primary text-[15px] font-semibold shadow-sm hover:opacity-95 disabled:opacity-60 transition-all flex items-center justify-center gap-2.5 whitespace-nowrap"
+            >
+              <span
+                className={`material-symbols-outlined text-[20px] ${
+                  health.syncing ? 'animate-spin' : ''
+                }`}
+              >
+                {health.syncing ? 'sync' : 'monitor_heart'}
+              </span>
+              <span>
+                {health.syncing
+                  ? 'Syncing Google Health...'
+                  : health.connected
+                    ? 'Re-sync Google Health Now'
+                    : 'Sign in with Google Health'}
+              </span>
+            </button>
+
+            {/* Android Health Connect QR + Deep Link Handoff */}
+            <div className="pt-4 border-t border-outline-variant/25 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[14px] font-semibold text-on-surface">
+                    Android Health Connect Handoff
+                  </div>
+                  <div className="text-[12px] text-on-surface-variant">
+                    Scan on mobile to read device Health Connect &amp; push to this session
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQrPanel((prev) => !prev)}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-primary whitespace-nowrap shrink-0"
+                >
+                  {showQrPanel ? 'Hide QR' : 'Use Phone QR'}
+                </button>
+              </div>
+
+              {showQrPanel && sessionNonce && (
+                <div className="rounded-2xl bg-surface-container-low p-4 flex flex-col sm:flex-row items-center gap-4">
+                  <div className="w-36 h-36 rounded-xl bg-white p-2 border border-outline-variant/30 flex items-center justify-center shrink-0">
+                    {qrDataUrl ? (
+                      <img
+                        src={qrDataUrl}
+                        alt="Scan with phone to sync Android Health Connect"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-on-surface-variant">Generating QR...</span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col gap-2">
+                    <div className="text-[12px] font-semibold text-on-surface">
+                      {handoffState === 'received'
+                        ? 'Mobile Health Connect received'
+                        : 'Polling session for mobile sync...'}
+                    </div>
+                    <p className="text-[12px] text-on-surface-variant leading-snug">
+                      Open this link on your Android device or launch Health Connect directly with
+                      the bound nonce.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <a
+                        href={sessionNonce.androidDeepLink}
+                        className="min-h-[38px] px-3 rounded-lg bg-primary text-on-primary text-[12px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">smartphone</span>
+                        <span>Open Health Connect App</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(sessionNonce.handoffUrl).catch(() => {});
+                        }}
+                        className="min-h-[38px] px-3 rounded-lg bg-surface-container-lowest border border-outline-variant/40 text-[12px] font-semibold text-on-surface whitespace-nowrap"
+                      >
+                        Copy Mobile Link
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Right: Signed Attestation Preview */}
+          <section className="lg:col-span-6 bg-surface-container-lowest rounded-[1.75rem] border border-outline-variant/35 p-6 sm:p-7 shadow-sm flex flex-col gap-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-[19px] font-bold text-on-surface">
+                  2. Signed Attestation Preview
+                </h2>
+                <p className="text-[13px] text-on-surface-variant mt-0.5">
+                  Backend-verified payload passed to the Soroban contract
+                </p>
+              </div>
+              {signedAttestation && (
+                <button
+                  type="button"
+                  disabled={signingAttestation || !sessionNonce}
+                  onClick={() => {
+                    if (sessionNonce) {
+                      void buildSignedAttestation(
+                        sessionNonce,
+                        dailySteps,
+                        weeklyCadence,
+                        signedAttestation.source
+                      );
+                    }
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-primary shrink-0"
+                >
+                  {signingAttestation ? 'Signing...' : 'Re-sign'}
+                </button>
+              )}
+            </div>
+
+            {signingAttestation ? (
+              <div className="py-10 text-center text-[13px] text-on-surface-variant">
+                Validating anti-cheat cadence &amp; signing attestation payload...
+              </div>
+            ) : signedAttestation ? (
+              <>
+                <div className="grid grid-cols-2 gap-3 tabular-nums">
+                  <div className="rounded-xl bg-surface-container-low p-3.5">
+                    <div className="text-[11px] font-semibold text-on-surface-variant">
+                      Verified Today Steps
+                    </div>
+                    <div className="font-display text-[22px] font-bold text-on-surface mt-0.5">
+                      {signedAttestation.steps.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-container-low p-3.5">
+                    <div className="text-[11px] font-semibold text-on-surface-variant">
+                      Challenge Daily Target
+                    </div>
+                    <div className="font-display text-[22px] font-bold text-primary mt-0.5">
+                      {signedAttestation.target.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-container-low p-3.5">
+                    <div className="text-[11px] font-semibold text-on-surface-variant">
+                      Attested Source
+                    </div>
+                    <div className="text-[13px] font-semibold text-on-surface mt-1">
+                      {signedAttestation.source === 'google_fit_oauth'
+                        ? 'Google Fit OAuth'
+                        : 'Android Health Connect'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-container-low p-3.5">
+                    <div className="text-[11px] font-semibold text-on-surface-variant">
+                      Last Synced
+                    </div>
+                    <div className="text-[13px] font-semibold text-on-surface mt-1">
+                      {new Date(signedAttestation.lastSyncedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Canonical Signed Payload Fields */}
+                <div className="rounded-xl border border-outline-variant/35 p-4 flex flex-col gap-2 text-[12px] tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-on-surface-variant">Nonce</span>
+                    <span className="font-mono-num font-semibold text-on-surface">
+                      {signedAttestation.nonce.slice(0, 14)}...
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-on-surface-variant">Deadline (UNIX)</span>
+                    <span className="font-mono-num text-on-surface">
+                      {signedAttestation.deadline}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-on-surface-variant">Ed25519 Signature</span>
+                    <span className="font-mono-num text-primary truncate max-w-[190px]">
+                      0x{signedAttestation.signature.slice(0, 18)}...
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t border-outline-variant/25 text-[11px] text-on-surface-variant flex flex-col gap-1">
+                    {signedAttestation.checks.map((check) => (
+                      <div key={check} className="flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[14px] text-primary">
+                          check
+                        </span>
+                        <span>{check}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onContinueToStake}
+                  className="w-full min-h-[52px] px-6 py-3.5 rounded-2xl bg-primary text-on-primary text-[15px] font-semibold shadow-sm hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <span>Continue to Contract Stake</span>
+                  <span className="material-symbols-outlined text-[20px]">arrow_forward</span>
+                </button>
+              </>
+            ) : (
+              <div className="rounded-xl bg-surface-container-low p-6 text-center flex flex-col items-center gap-2">
+                <span className="material-symbols-outlined text-[28px] text-on-surface-variant">
+                  verified_user
+                </span>
+                <div className="text-[14px] font-semibold text-on-surface">
+                  Waiting for Google Health step sync
+                </div>
+                <p className="text-[12px] text-on-surface-variant max-w-xs">
+                  Sign in with Google Health or scan the Android Health Connect QR to generate your
+                  signed attestation payload.
+                </p>
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+};

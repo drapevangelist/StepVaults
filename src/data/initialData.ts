@@ -18,6 +18,7 @@ export const AVATARS = {
 export const INITIAL_WALLET_STATE: WalletState = {
   provider: 'veil',
   sep10Signer: 'Freighter SEP-10',
+  signerType: 'veil-app',
   address: 'Not connected',
   fullAddress: '',
   xlmBalance: 1050.0,

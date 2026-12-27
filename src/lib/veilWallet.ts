@@ -19,6 +19,7 @@ import {
   MAINNET_KEY_SUFFIX,
   type StorageAdapter,
 } from 'invisible-wallet-sdk';
+import type { SignerType, StellarNetwork } from '../types/stepvault';
 
 export const STELLAR_MAINNET_RPC_URLS: string[] = [
   (import.meta.env.VITE_STELLAR_MAINNET_RPC_URL as string | undefined)?.trim(),
@@ -26,8 +27,14 @@ export const STELLAR_MAINNET_RPC_URLS: string[] = [
   'https://rpc.lightsail.network/',
 ].filter((url): url is string => Boolean(url));
 
+export const STELLAR_TESTNET_RPC_URLS: string[] = ['https://soroban-testnet.stellar.org'];
+
 export const STELLAR_MAINNET_HORIZON_URL = 'https://horizon.stellar.org';
+export const STELLAR_TESTNET_HORIZON_URL = 'https://horizon-testnet.stellar.org';
+
 export const STELLAR_MAINNET_USDC_ISSUER = getUsdcIssuer('mainnet');
+export const STELLAR_TESTNET_USDC_ISSUER = getUsdcIssuer('testnet');
+
 export const STELLAR_MAINNET_XLM_CONTRACT_ID = Asset.native().contractId(Networks.PUBLIC);
 export const STELLAR_MAINNET_USDC_CONTRACT_ID = new Asset(
   'USDC',
@@ -37,7 +44,22 @@ export const STELLAR_MAINNET_USDC_CONTRACT_ID = new Asset(
 export const VEIL_CONNECT_APP_ID =
   (import.meta.env.VITE_VEIL_APP_ID as string | undefined)?.trim() || 'stepvault';
 
-export function getVeilMainnetConfig() {
+export function getStellarNetworkParams(network: StellarNetwork) {
+  if (network === 'Stellar Testnet') {
+    const net = getNetworkConfig('testnet');
+    return {
+      factoryAddress: net.factoryContractId,
+      rpcUrl: STELLAR_TESTNET_RPC_URLS[0],
+      rpcUrls: STELLAR_TESTNET_RPC_URLS,
+      networkPassphrase: Networks.TESTNET,
+      horizonUrl: STELLAR_TESTNET_HORIZON_URL,
+      usdcIssuer: STELLAR_TESTNET_USDC_ISSUER,
+      xlmContractId: Asset.native().contractId(Networks.TESTNET),
+      usdcContractId: new Asset('USDC', STELLAR_TESTNET_USDC_ISSUER).contractId(Networks.TESTNET),
+      explorerBase: 'https://stellar.expert/explorer/testnet',
+      displayName: 'Stellar Testnet' as const,
+    };
+  }
   const net = getNetworkConfig('mainnet');
   return {
     factoryAddress: net.factoryContractId,
@@ -45,8 +67,27 @@ export function getVeilMainnetConfig() {
     rpcUrls: STELLAR_MAINNET_RPC_URLS,
     networkPassphrase: Networks.PUBLIC,
     horizonUrl: STELLAR_MAINNET_HORIZON_URL,
+    usdcIssuer: STELLAR_MAINNET_USDC_ISSUER,
+    xlmContractId: STELLAR_MAINNET_XLM_CONTRACT_ID,
+    usdcContractId: STELLAR_MAINNET_USDC_CONTRACT_ID,
+    explorerBase: 'https://stellar.expert/explorer/public',
     displayName: 'Stellar Mainnet' as const,
   };
+}
+
+export function getVeilMainnetConfig() {
+  return getStellarNetworkParams('Stellar Mainnet');
+}
+
+export function getStellarExplorerTxUrl(network: StellarNetwork, txHash: string): string {
+  const params = getStellarNetworkParams(network);
+  return `${params.explorerBase}/tx/${txHash}`;
+}
+
+export function getStellarExplorerAccountUrl(network: StellarNetwork, address: string): string {
+  const params = getStellarNetworkParams(network);
+  const kind = address.startsWith('C') ? 'contract' : 'account';
+  return `${params.explorerBase}/${kind}/${address}`;
 }
 
 let cachedMainnetStorage: StorageAdapter | null = null;
@@ -92,6 +133,8 @@ const WALLET_SESSION_STORAGE_KEY = 'stepvault_wallet_session_v1';
 export interface PersistedWalletSnapshot {
   provider: 'veil' | 'sep10';
   sep10Signer: 'Freighter SEP-10' | 'Albedo Web Signer' | 'Ledger Hardware';
+  signerType: SignerType;
+  network: StellarNetwork;
   address: string;
   fullAddress: string;
   xlmBalance: number;
@@ -99,6 +142,7 @@ export interface PersistedWalletSnapshot {
   isDeployed: boolean;
   authMethodLabel: string;
   connectionMode?: 'veil-connect' | 'veil-passkey' | 'address' | 'sep10';
+  hasActiveVault?: boolean;
 }
 
 export function getPersistedWalletSession(): PersistedWalletSnapshot | null {
@@ -110,6 +154,16 @@ export function getPersistedWalletSession(): PersistedWalletSnapshot | null {
     return {
       provider: parsed.provider === 'sep10' ? 'sep10' : 'veil',
       sep10Signer: parsed.sep10Signer ?? 'Freighter SEP-10',
+      signerType:
+        parsed.signerType ??
+        (parsed.connectionMode === 'veil-passkey'
+          ? 'passkey'
+          : parsed.connectionMode === 'sep10'
+            ? 'extension'
+            : parsed.connectionMode === 'address'
+              ? 'address'
+              : 'veil-app'),
+      network: parsed.network === 'Stellar Testnet' ? 'Stellar Testnet' : 'Stellar Mainnet',
       address: parsed.address,
       fullAddress: parsed.fullAddress,
       xlmBalance: typeof parsed.xlmBalance === 'number' ? parsed.xlmBalance : 0,
@@ -117,6 +171,7 @@ export function getPersistedWalletSession(): PersistedWalletSnapshot | null {
       isDeployed: Boolean(parsed.isDeployed),
       authMethodLabel: parsed.authMethodLabel ?? 'Veil App (Mainnet)',
       connectionMode: parsed.connectionMode,
+      hasActiveVault: Boolean(parsed.hasActiveVault),
     };
   } catch {
     return null;
@@ -153,18 +208,19 @@ export function isValidStellarContractOrAccount(address: string): boolean {
   return StrKey.isValidContract(trimmed) || StrKey.isValidEd25519PublicKey(trimmed);
 }
 
-async function withMainnetRpcFailover<T>(
+async function withNetworkRpcFailover<T>(
+  network: StellarNetwork,
   operation: (server: SorobanRpc.Server) => Promise<T>
 ): Promise<T> {
+  const params = getStellarNetworkParams(network);
   let lastError: unknown;
-  for (const rpcUrl of STELLAR_MAINNET_RPC_URLS) {
+  for (const rpcUrl of params.rpcUrls) {
     try {
       const server = new SorobanRpc.Server(rpcUrl);
       return await operation(server);
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-      // If the RPC responded cleanly with "not found", no need to retry another endpoint
       if (msg.includes('not found')) {
         throw err;
       }
@@ -172,13 +228,16 @@ async function withMainnetRpcFailover<T>(
   }
   throw lastError instanceof Error
     ? lastError
-    : new Error('Unable to reach Stellar Mainnet Soroban RPC.');
+    : new Error(`Unable to reach ${network} Soroban RPC.`);
 }
 
-export async function verifyMainnetContractExists(contractId: string): Promise<boolean> {
+export async function verifyContractExists(
+  contractId: string,
+  network: StellarNetwork = 'Stellar Mainnet'
+): Promise<boolean> {
   if (!StrKey.isValidContract(contractId)) return false;
   try {
-    await withMainnetRpcFailover((server) =>
+    await withNetworkRpcFailover(network, (server) =>
       server.getContractData(
         contractId,
         xdr.ScVal.scvLedgerKeyContractInstance(),
@@ -193,18 +252,24 @@ export async function verifyMainnetContractExists(contractId: string): Promise<b
   }
 }
 
+export async function verifyMainnetContractExists(contractId: string): Promise<boolean> {
+  return verifyContractExists(contractId, 'Stellar Mainnet');
+}
+
 async function fetchSacTokenBalance(
   accountOrContractId: string,
-  tokenContractId: string
+  tokenContractId: string,
+  network: StellarNetwork
 ): Promise<number | null> {
+  const params = getStellarNetworkParams(network);
   try {
-    const simResult = await withMainnetRpcFailover(async (server) => {
+    const simResult = await withNetworkRpcFailover(network, async (server) => {
       const dummyKey = Keypair.random().publicKey();
       const dummyAccount = new Account(dummyKey, '0');
       const tokenContract = new Contract(tokenContractId);
       const tx = new TransactionBuilder(dummyAccount, {
         fee: '100',
-        networkPassphrase: Networks.PUBLIC,
+        networkPassphrase: params.networkPassphrase,
       })
         .addOperation(
           tokenContract.call('balance', nativeToScVal(accountOrContractId, { type: 'address' }))
@@ -233,9 +298,13 @@ export interface MainnetBalances {
   exists: boolean;
 }
 
-export async function fetchHorizonBalances(accountId: string): Promise<MainnetBalances | null> {
+export async function fetchHorizonBalances(
+  accountId: string,
+  network: StellarNetwork = 'Stellar Mainnet'
+): Promise<MainnetBalances | null> {
   if (!StrKey.isValidEd25519PublicKey(accountId)) return null;
-  const res = await fetch(`${STELLAR_MAINNET_HORIZON_URL}/accounts/${encodeURIComponent(accountId)}`);
+  const params = getStellarNetworkParams(network);
+  const res = await fetch(`${params.horizonUrl}/accounts/${encodeURIComponent(accountId)}`);
   if (res.status === 404) {
     return { xlm: 0, usdc: 0, exists: false };
   }
@@ -255,31 +324,33 @@ export async function fetchHorizonBalances(accountId: string): Promise<MainnetBa
   for (const b of data.balances ?? []) {
     if (b.asset_type === 'native') {
       xlm = Number(b.balance) || 0;
-    } else if (
-      b.asset_code === 'USDC' &&
-      b.asset_issuer === STELLAR_MAINNET_USDC_ISSUER
-    ) {
+    } else if (b.asset_code === 'USDC' && b.asset_issuer === params.usdcIssuer) {
       usdc = Number(b.balance) || 0;
     }
   }
   return { xlm, usdc, exists: true };
 }
 
-export async function fetchMainnetBalances(address: string): Promise<MainnetBalances> {
+export async function fetchStellarBalances(
+  address: string,
+  network: StellarNetwork = 'Stellar Mainnet'
+): Promise<MainnetBalances> {
   const trimmed = address.trim();
+  const params = getStellarNetworkParams(network);
+
   if (StrKey.isValidEd25519PublicKey(trimmed)) {
-    const horizon = await fetchHorizonBalances(trimmed);
+    const horizon = await fetchHorizonBalances(trimmed, network);
     if (horizon) return horizon;
     return { xlm: 0, usdc: 0, exists: false };
   }
 
   if (StrKey.isValidContract(trimmed)) {
-    const exists = await verifyMainnetContractExists(trimmed);
+    const exists = await verifyContractExists(trimmed, network);
     if (!exists) return { xlm: 0, usdc: 0, exists: false };
 
     const [xlm, usdc] = await Promise.all([
-      fetchSacTokenBalance(trimmed, STELLAR_MAINNET_XLM_CONTRACT_ID),
-      fetchSacTokenBalance(trimmed, STELLAR_MAINNET_USDC_CONTRACT_ID),
+      fetchSacTokenBalance(trimmed, params.xlmContractId, network),
+      fetchSacTokenBalance(trimmed, params.usdcContractId, network),
     ]);
     return {
       xlm: xlm ?? 0,
@@ -289,6 +360,10 @@ export async function fetchMainnetBalances(address: string): Promise<MainnetBala
   }
 
   return { xlm: 0, usdc: 0, exists: false };
+}
+
+export async function fetchMainnetBalances(address: string): Promise<MainnetBalances> {
+  return fetchStellarBalances(address, 'Stellar Mainnet');
 }
 
 export async function fetchFreighterConnection(): Promise<{
@@ -304,6 +379,10 @@ export async function fetchFreighterConnection(): Promise<{
       getPublicKey?: () => Promise<string>;
       getNetwork?: () => Promise<{ network?: string; networkPassphrase?: string } | string>;
       getNetworkDetails?: () => Promise<{ network?: string; networkPassphrase?: string }>;
+      signTransaction?: (
+        xdr: string,
+        opts?: { networkPassphrase?: string; address?: string }
+      ) => Promise<string | { signedTxXdr?: string; error?: string }>;
     };
   };
 
@@ -360,6 +439,42 @@ export async function fetchFreighterConnection(): Promise<{
   }
 
   return { publicKey, networkPassphrase, networkName };
+}
+
+export async function signWithFreighterXdr(
+  unsignedXdr: string,
+  network: StellarNetwork,
+  address: string
+): Promise<string> {
+  const win = window as unknown as {
+    freighterApi?: {
+      signTransaction?: (
+        xdr: string,
+        opts?: { networkPassphrase?: string; address?: string }
+      ) => Promise<string | { signedTxXdr?: string; error?: string }>;
+    };
+  };
+
+  if (!win.freighterApi?.signTransaction) {
+    throw new Error('Freighter signing extension is unavailable in this browser.');
+  }
+
+  const params = getStellarNetworkParams(network);
+  const res = await win.freighterApi.signTransaction(unsignedXdr, {
+    networkPassphrase: params.networkPassphrase,
+    address,
+  });
+
+  if (typeof res === 'string' && res.trim()) {
+    return res.trim();
+  }
+  if (typeof res === 'object' && res?.error) {
+    throw new Error(res.error);
+  }
+  if (typeof res === 'object' && res?.signedTxXdr) {
+    return res.signedTxXdr;
+  }
+  throw new Error('Freighter returned an empty signature.');
 }
 
 interface VeilConnectClient {

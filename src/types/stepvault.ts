@@ -5,6 +5,12 @@ export type NavView =
   | 'activity-insights'
   | 'profile-settings';
 
+export type FunnelRoute = '/' | '/sync' | '/stake' | '/app';
+
+export type StellarNetwork = 'Stellar Mainnet' | 'Stellar Testnet';
+
+export type SignerType = 'veil-app' | 'passkey' | 'extension' | 'address';
+
 export type WalletProviderId = 'veil' | 'sep10';
 
 export type Sep10SignerName = 'Freighter SEP-10' | 'Albedo Web Signer' | 'Ledger Hardware';
@@ -14,16 +20,77 @@ export type WalletConnectionMode = 'veil-connect' | 'veil-passkey' | 'address' |
 export interface WalletState {
   provider: WalletProviderId;
   sep10Signer: Sep10SignerName;
+  signerType: SignerType;
   address: string;
   fullAddress: string;
   xlmBalance: number;
   usdcBalance: number;
-  network: 'Stellar Mainnet';
+  network: StellarNetwork;
   connected: boolean;
   isRealSession: boolean;
   isDeployed: boolean;
   authMethodLabel: string;
   connectionMode?: WalletConnectionMode;
+}
+
+export interface SessionNonceBinding {
+  nonce: string;
+  walletAddress: string;
+  signerType: SignerType;
+  network: StellarNetwork;
+  expiresAt: number;
+  handoffUrl: string;
+  androidDeepLink: string;
+}
+
+export interface SignedStepAttestation {
+  steps: number;
+  target: number;
+  dayIndex: number;
+  deadline: number;
+  nonce: string;
+  source: 'google_fit_oauth' | 'android_health_connect';
+  lastSyncedAt: number;
+  signature: string;
+  signerPublicKey: string;
+  deduplicatedDays: Array<{
+    dayIndex: number;
+    date: string;
+    steps: number;
+    cadenceSpm: number;
+  }>;
+  antiCheatPassed: boolean;
+  checks: string[];
+}
+
+export interface PreflightSimulationResult {
+  ok: boolean;
+  network: StellarNetwork;
+  stakeAsset: StakeAsset;
+  depositAmount: number;
+  depositUsdcEquiv: number;
+  estimatedFeeStroops: number;
+  estimatedFeeXlm: number;
+  trustlineStatus: 'active' | 'missing' | 'not_required' | 'unknown';
+  balanceSufficient: boolean;
+  availableBalance: number;
+  warnings: string[];
+  error: string | null;
+  rpcEndpoint: string;
+  simulatedLedger: number | null;
+  simulationMode: 'contract' | 'sac_preflight';
+  unsignedXdr?: string;
+  explorerBase: string;
+}
+
+export interface TxReconciliationState {
+  phase: 'idle' | 'signing' | 'submitting' | 'confirming' | 'confirmed' | 'timeout' | 'failed';
+  txHash?: string;
+  explorerUrl?: string;
+  ledger?: number | null;
+  error?: string;
+  vaultId?: string;
+  isEscrowReceipt?: boolean;
 }
 
 export interface HealthSyncState {
