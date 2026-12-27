@@ -18,13 +18,46 @@ export const GOOGLE_HEALTH_SCOPES = [
 const STORAGE_KEY = 'stepvault_google_health_v1';
 const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000;
 
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisErrorCallbackArg {
+  type?: string;
+  message?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            hint?: string;
+            callback: (response: GisTokenResponse) => void;
+            error_callback?: (error: GisErrorCallbackArg) => void;
+          }) => GisTokenClient;
+          revoke?: (accessToken: string, done?: () => void) => void;
+        };
+      };
+    };
+  }
+}
+
 export interface PersistedGoogleHealthSession {
   connected: boolean;
   userName: string | null;
   userEmail: string | null;
   userPhotoUrl: string | null;
-  accessToken: string | null;
-  tokenExpiresAt: number | null;
   todaySteps: number | null;
   totalSteps7d: number | null;
   weeklyCadence: CadenceDay[] | null;
@@ -38,6 +71,46 @@ const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Non-fatal in restricted storage environments
 });
+
+// Keep OAuth access token strictly in memory (never in localStorage/sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt: number | null = null;
+let shouldPreferDirectOAuth = false;
+let domainPreflightChecked = false;
+
+async function checkFirebaseHostAuthorized(): Promise<void> {
+  if (domainPreflightChecked || typeof window === 'undefined') return;
+  domainPreflightChecked = true;
+  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!clientId || !firebaseConfig.apiKey) return;
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`,
+      { signal: controller.signal }
+    );
+    window.clearTimeout(timer);
+    if (!res.ok) return;
+    const data = (await res.json()) as { authorizedDomains?: string[] };
+    if (!Array.isArray(data.authorizedDomains)) return;
+
+    const host = window.location.hostname.toLowerCase();
+    const isAuthorized = data.authorizedDomains.some((raw) => {
+      const domain = String(raw).toLowerCase().trim();
+      return Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));
+    });
+    if (!isAuthorized) {
+      shouldPreferDirectOAuth = true;
+    }
+  } catch {
+    // Non-fatal; default to Firebase Auth and fall back cleanly on error
+  }
+}
 
 function buildGoogleProvider(options?: { loginHint?: string | null; forceConsent?: boolean }) {
   const provider = new GoogleAuthProvider();
@@ -68,8 +141,6 @@ export function getPersistedGoogleHealth(): PersistedGoogleHealthSession | null 
       userName: parsed.userName ?? null,
       userEmail: parsed.userEmail ?? null,
       userPhotoUrl: parsed.userPhotoUrl ?? null,
-      accessToken: parsed.accessToken ?? null,
-      tokenExpiresAt: typeof parsed.tokenExpiresAt === 'number' ? parsed.tokenExpiresAt : null,
       todaySteps: typeof parsed.todaySteps === 'number' ? parsed.todaySteps : null,
       totalSteps7d: typeof parsed.totalSteps7d === 'number' ? parsed.totalSteps7d : null,
       weeklyCadence: Array.isArray(parsed.weeklyCadence) ? parsed.weeklyCadence : null,
@@ -124,19 +195,6 @@ export function formatRelativeSyncTime(lastSyncedAt: number | null): string {
   return `${diffDays}d ago`;
 }
 
-let isSigningIn = false;
-let cachedAccessToken: string | null = (() => {
-  const persisted = typeof localStorage !== 'undefined' ? getPersistedGoogleHealth() : null;
-  if (
-    persisted?.connected &&
-    persisted.accessToken &&
-    (!persisted.tokenExpiresAt || Date.now() < persisted.tokenExpiresAt)
-  ) {
-    return persisted.accessToken;
-  }
-  return null;
-})();
-
 export interface GoogleHealthRestoredSession {
   userName: string | null;
   userEmail: string | null;
@@ -149,37 +207,23 @@ export const initGoogleHealthAuth = (
   onSessionRestored?: (session: GoogleHealthRestoredSession) => void,
   onAuthCleared?: () => void
 ) => {
+  void checkFirebaseHostAuthorized();
+
   return onAuthStateChanged(auth, (user: User | null) => {
     const persisted = getPersistedGoogleHealth();
 
     if (user || persisted?.connected) {
-      const hasValidPersistedToken =
-        Boolean(persisted?.accessToken) &&
-        (!persisted?.tokenExpiresAt || Date.now() < persisted.tokenExpiresAt);
-
-      if (!cachedAccessToken && hasValidPersistedToken && persisted?.accessToken) {
-        cachedAccessToken = persisted.accessToken;
-      }
-
-      const activeToken = cachedAccessToken;
+      const activeToken = getGoogleHealthAccessToken();
       const resolvedName = user?.displayName ?? persisted?.userName ?? null;
       const resolvedEmail = user?.email ?? persisted?.userEmail ?? null;
       const resolvedPhoto = user?.photoURL ?? persisted?.userPhotoUrl ?? null;
 
-      // Ensure persisted profile reflects latest Firebase user metadata
       if (user) {
         savePersistedGoogleHealth({
           connected: true,
           userName: resolvedName,
           userEmail: resolvedEmail,
           userPhotoUrl: resolvedPhoto,
-          accessToken: activeToken,
-          tokenExpiresAt:
-            activeToken && persisted?.tokenExpiresAt
-              ? persisted.tokenExpiresAt
-              : activeToken
-                ? Date.now() + DEFAULT_TOKEN_TTL_MS
-                : null,
           todaySteps: persisted?.todaySteps ?? null,
           totalSteps7d: persisted?.totalSteps7d ?? null,
           weeklyCadence: persisted?.weeklyCadence ?? null,
@@ -199,78 +243,252 @@ export const initGoogleHealthAuth = (
 
     if (!isSigningIn) {
       cachedAccessToken = null;
+      cachedTokenExpiresAt = null;
       clearPersistedGoogleHealth();
       onAuthCleared?.();
     }
   });
 };
 
+export interface GoogleHealthSignInResult {
+  userName: string | null;
+  userEmail: string | null;
+  userPhotoUrl: string | null;
+  accessToken: string;
+}
+
+function formatGoogleAuthError(err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: string }).code ?? '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = `${code} ${msg}`.toLowerCase();
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (lower.includes('unauthorized-domain') || lower.includes('origin_mismatch')) {
+    return new Error(
+      `This preview domain (${currentHost}) is not yet in the Google OAuth / Firebase Authorized Domains list for project ${firebaseConfig.projectId}. Add "${currentHost}" in Firebase Auth Authorized Domains or OAuth JavaScript Origins, then retry.`
+    );
+  }
+  if (lower.includes('popup_failed_to_open') || lower.includes('popup-blocked')) {
+    return new Error(
+      'Sign-in popup was blocked by your browser. Allow popups for this site and tap "Sign in with Google Health" again.'
+    );
+  }
+  if (lower.includes('popup_closed') || lower.includes('popup-closed-by-user')) {
+    return new Error('Google sign-in window was closed before completing authorization.');
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+async function signInWithGoogleIdentityServices(options?: {
+  refreshOnly?: boolean;
+  loginHint?: string | null;
+}): Promise<GoogleHealthSignInResult> {
+  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!clientId) {
+    const currentHost =
+      typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    throw new Error(
+      `Domain "${currentHost}" is not authorized in Firebase Authentication, and no OAuth Client ID is configured.`
+    );
+  }
+
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2?.initTokenClient) {
+    throw new Error(
+      'Google Sign-In is still initializing. Tap "Sign in with Google Health" again in a moment.'
+    );
+  }
+
+  const persisted = getPersistedGoogleHealth();
+  const hint = options?.loginHint ?? persisted?.userEmail ?? undefined;
+
+  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: `${GOOGLE_HEALTH_SCOPES.join(' ')} openid email profile`,
+      hint: hint || undefined,
+      callback: (resp) => {
+        if (resp?.error) {
+          reject(new Error(resp.error_description || resp.error));
+          return;
+        }
+        resolve(resp);
+      },
+      error_callback: (err) => {
+        reject(
+          new Error(
+            err?.message ||
+              err?.type ||
+              'Google OAuth popup was blocked or closed before completion.'
+          )
+        );
+      },
+    });
+
+    client.requestAccessToken({
+      prompt: options?.refreshOnly ? '' : 'consent',
+      hint: hint || undefined,
+    });
+  });
+
+  if (!tokenResp.access_token) {
+    throw new Error(
+      'Google sign-in completed, but no Fitness access token was returned. Please allow activity permission and try again.'
+    );
+  }
+
+  const ttlMs =
+    typeof tokenResp.expires_in === 'number' && tokenResp.expires_in > 60
+      ? (tokenResp.expires_in - 60) * 1000
+      : DEFAULT_TOKEN_TTL_MS;
+  cachedAccessToken = tokenResp.access_token;
+  cachedTokenExpiresAt = Date.now() + ttlMs;
+
+  let userName: string | null = persisted?.userName ?? null;
+  let userEmail: string | null = persisted?.userEmail ?? hint ?? null;
+  let userPhotoUrl: string | null = persisted?.userPhotoUrl ?? null;
+
+  try {
+    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${cachedAccessToken}` },
+    });
+    if (profileRes.ok) {
+      const profile = (await profileRes.json()) as {
+        name?: string;
+        email?: string;
+        picture?: string;
+      };
+      userName = profile.name ?? userName;
+      userEmail = profile.email ?? userEmail;
+      userPhotoUrl = profile.picture ?? userPhotoUrl;
+    }
+  } catch {
+    // Optional profile enrichment; Fitness token still succeeds
+  }
+
+  savePersistedGoogleHealth({
+    connected: true,
+    userName: userName || 'Google Health Walker',
+    userEmail,
+    userPhotoUrl,
+    todaySteps: persisted?.todaySteps ?? null,
+    totalSteps7d: persisted?.totalSteps7d ?? null,
+    weeklyCadence: persisted?.weeklyCadence ?? null,
+    lastSyncedAt: persisted?.lastSyncedAt ?? null,
+  });
+
+  return {
+    userName: userName || 'Google Health Walker',
+    userEmail,
+    userPhotoUrl,
+    accessToken: cachedAccessToken,
+  };
+}
+
 export const signInGoogleHealth = async (options?: {
   refreshOnly?: boolean;
   loginHint?: string | null;
-}): Promise<{
-  user: User;
-  accessToken: string;
-}> => {
+}): Promise<GoogleHealthSignInResult> => {
   try {
     isSigningIn = true;
     const persisted = getPersistedGoogleHealth();
+
+    // If preflight detected this preview hostname isn't in Firebase authorizedDomains,
+    // use the configured Google OAuth Client directly on the synchronous click gesture.
+    if (shouldPreferDirectOAuth && window.google?.accounts?.oauth2?.initTokenClient) {
+      try {
+        return await signInWithGoogleIdentityServices(options);
+      } catch (gisErr) {
+        throw formatGoogleAuthError(gisErr);
+      }
+    }
+
     const provider = buildGoogleProvider({
       forceConsent: !options?.refreshOnly,
       loginHint: options?.loginHint ?? persisted?.userEmail ?? null,
     });
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error(
-        'Google sign-in completed, but no Fitness access token was returned. Please grant activity permission and try again.'
-      );
+
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error(
+          'Google sign-in completed, but no Fitness access token was returned. Please grant activity permission and try again.'
+        );
+      }
+      cachedAccessToken = credential.accessToken;
+      cachedTokenExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
+
+      savePersistedGoogleHealth({
+        connected: true,
+        userName: result.user.displayName,
+        userEmail: result.user.email,
+        userPhotoUrl: result.user.photoURL,
+        todaySteps: persisted?.todaySteps ?? null,
+        totalSteps7d: persisted?.totalSteps7d ?? null,
+        weeklyCadence: persisted?.weeklyCadence ?? null,
+        lastSyncedAt: persisted?.lastSyncedAt ?? null,
+      });
+
+      return {
+        userName: result.user.displayName,
+        userEmail: result.user.email,
+        userPhotoUrl: result.user.photoURL,
+        accessToken: cachedAccessToken,
+      };
+    } catch (fbErr) {
+      const errStr =
+        (typeof fbErr === 'object' && fbErr !== null && 'code' in fbErr
+          ? String((fbErr as { code?: string }).code ?? '')
+          : '') +
+        ' ' +
+        (fbErr instanceof Error ? fbErr.message : String(fbErr));
+      const lower = errStr.toLowerCase();
+
+      if (
+        lower.includes('unauthorized-domain') ||
+        lower.includes('operation-not-supported-in-this-environment')
+      ) {
+        shouldPreferDirectOAuth = true;
+        try {
+          return await signInWithGoogleIdentityServices(options);
+        } catch (gisErr) {
+          throw formatGoogleAuthError(gisErr);
+        }
+      }
+      throw formatGoogleAuthError(fbErr);
     }
-    cachedAccessToken = credential.accessToken;
-
-    savePersistedGoogleHealth({
-      connected: true,
-      userName: result.user.displayName,
-      userEmail: result.user.email,
-      userPhotoUrl: result.user.photoURL,
-      accessToken: cachedAccessToken,
-      tokenExpiresAt: Date.now() + DEFAULT_TOKEN_TTL_MS,
-      todaySteps: persisted?.todaySteps ?? null,
-      totalSteps7d: persisted?.totalSteps7d ?? null,
-      weeklyCadence: persisted?.weeklyCadence ?? null,
-      lastSyncedAt: persisted?.lastSyncedAt ?? null,
-    });
-
-    return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
   }
 };
 
 export const getGoogleHealthAccessToken = (): string | null => {
-  if (cachedAccessToken) {
-    const persisted = getPersistedGoogleHealth();
-    if (persisted?.tokenExpiresAt && Date.now() >= persisted.tokenExpiresAt) {
-      cachedAccessToken = null;
-      return null;
-    }
-    return cachedAccessToken;
+  if (!cachedAccessToken) return null;
+  if (cachedTokenExpiresAt && Date.now() >= cachedTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = null;
+    return null;
   }
-  const persisted = getPersistedGoogleHealth();
-  if (
-    persisted?.connected &&
-    persisted.accessToken &&
-    (!persisted.tokenExpiresAt || Date.now() < persisted.tokenExpiresAt)
-  ) {
-    cachedAccessToken = persisted.accessToken;
-    return cachedAccessToken;
-  }
-  return null;
+  return cachedAccessToken;
 };
 
 export const signOutGoogleHealth = async (): Promise<void> => {
+  const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
+  cachedTokenExpiresAt = null;
   clearPersistedGoogleHealth();
+  if (tokenToRevoke && window.google?.accounts?.oauth2?.revoke) {
+    try {
+      window.google.accounts.oauth2.revoke(tokenToRevoke);
+    } catch {
+      // Non-fatal
+    }
+  }
   await auth.signOut();
 };
 
@@ -364,15 +582,8 @@ export async function fetchGoogleHealthSteps(
     }
     if (res.status === 401) {
       cachedAccessToken = null;
-      const persisted = getPersistedGoogleHealth();
-      if (persisted?.connected) {
-        savePersistedGoogleHealth({
-          ...persisted,
-          accessToken: null,
-          tokenExpiresAt: null,
-        });
-      }
-      throw new Error('Google Health session needs a quick refresh. Tap Refresh Sync to update your latest steps.');
+      cachedTokenExpiresAt = null;
+      throw new Error('Google Health session needs a quick refresh. Tap Refresh Fit to update your latest steps.');
     }
     throw new Error(apiMessage);
   }

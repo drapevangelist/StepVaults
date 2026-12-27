@@ -152,7 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-sm bg-surface-container-lowest rounded-2xl shadow-xl border border-outline-variant/40 overflow-hidden z-50">
+              <div className="fixed inset-x-4 top-16 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-96 bg-surface-container-lowest rounded-2xl shadow-xl border border-outline-variant/40 overflow-hidden z-50">
                 <div className="px-4 py-3 bg-surface-container-low flex items-center justify-between">
                   <span className="font-display text-[14px] font-semibold text-on-surface">
                     Activity Alerts

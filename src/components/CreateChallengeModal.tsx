@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StakeAsset, WalletState } from '../types/stepvault';
 import { usdcToXlm, xlmToUsdc } from '../lib/stellarPricing';
 
@@ -37,6 +37,15 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
   const [durationDays, setDurationDays] = useState<number>(5);
   const [dailyStepTarget, setDailyStepTarget] = useState<number>(3000);
   const [visibility, setVisibility] = useState<'friends' | 'public'>('friends');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setDepositInputStr(
+      stakeAsset === 'XLM'
+        ? String(usdcToXlm(depositUsdc, xlmPriceUsd))
+        : String(Number(depositUsdc.toFixed(2)))
+    );
+  }, [isOpen, stakeAsset, xlmPriceUsd]);
 
   if (!isOpen) return null;
 

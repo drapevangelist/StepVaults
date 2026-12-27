@@ -252,6 +252,45 @@ export default function App() {
     }
   }, [initialPersistedWallet]);
 
+  // Keep current user's name, avatar, and Stellar address synced across active vaults and leaderboard
+  useEffect(() => {
+    const resolvedName = health.userName?.trim() || null;
+    const resolvedPhoto = health.userPhotoUrl || null;
+    const resolvedAddress =
+      wallet.connected && wallet.address !== 'Not connected' ? wallet.address : null;
+
+    if (!resolvedName && !resolvedPhoto && !resolvedAddress) return;
+
+    setVaults((prev) =>
+      prev.map((v) => ({
+        ...v,
+        roster: v.roster.map((p) =>
+          p.isCurrentUser
+            ? {
+                ...p,
+                name: resolvedName ?? p.name,
+                avatarUrl: resolvedPhoto ?? p.avatarUrl,
+                stellarAddress: resolvedAddress ?? p.stellarAddress,
+              }
+            : p
+        ),
+      }))
+    );
+
+    setLeaderboard((prev) =>
+      prev.map((entry) =>
+        entry.isCurrentUser
+          ? {
+              ...entry,
+              name: resolvedName ?? entry.name,
+              avatarUrl: resolvedPhoto ?? entry.avatarUrl,
+              stellarAddress: resolvedAddress ?? entry.stellarAddress,
+            }
+          : entry
+      )
+    );
+  }, [wallet.connected, wallet.address, health.userName, health.userPhotoUrl]);
+
   // Listen to Firebase Auth + localStorage session state for Google Health OAuth
   useEffect(() => {
     const unsubscribe = initGoogleHealthAuth(
@@ -604,13 +643,13 @@ export default function App() {
     }
   };
 
-  const handleVeilConnectAddress = async (rawAddress: string) => {
+  const handleVeilConnectAddress = async (rawAddress: string): Promise<boolean> => {
     setVeilError(null);
     userDisconnectedRef.current = false;
     const trimmed = rawAddress.trim();
     if (!isValidStellarContractOrAccount(trimmed)) {
       setVeilError('Please enter a valid Stellar Mainnet contract (C...) or account (G...) address.');
-      return;
+      return false;
     }
     setVeilPending(true);
     try {
@@ -620,7 +659,7 @@ export default function App() {
           setVeilError(
             'That C... contract was not found on Stellar Mainnet. Confirm your wallet is deployed on Mainnet.'
           );
-          return;
+          return false;
         }
         const bal = await fetchMainnetBalances(trimmed);
         const shortAddr = formatShortStellarAddress(trimmed);
@@ -661,11 +700,12 @@ export default function App() {
           },
           ...prev,
         ]);
+        return true;
       } else {
         const bal = await fetchMainnetBalances(trimmed);
         if (!bal.exists) {
           setVeilError('Account not found or unfunded on Stellar Mainnet Horizon.');
-          return;
+          return false;
         }
         const shortAddr = formatShortStellarAddress(trimmed);
         setWallet((prev) => ({
@@ -692,9 +732,24 @@ export default function App() {
           authMethodLabel: 'Stellar Account (Mainnet)',
           connectionMode: 'address',
         });
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Mainnet Account Verified',
+            detail: `Verified ${shortAddr} on Stellar Mainnet (${bal.usdc.toFixed(
+              2
+            )} USDC · ${bal.xlm.toFixed(2)} XLM).`,
+            timestamp: 'Just now',
+            read: false,
+            kind: 'vault',
+          },
+          ...prev,
+        ]);
+        return true;
       }
     } catch (err) {
       setVeilError(formatWebAuthnOrVeilError(err));
+      return false;
     } finally {
       setVeilPending(false);
     }
@@ -815,24 +870,24 @@ export default function App() {
         const distanceKm = latestBucket?.distanceKm ?? Number((todayStepsVal * 0.00076).toFixed(1));
         const cadenceSpm = latestBucket?.cadenceSpm || 114;
         const durationMin = Math.max(10, Math.round(todayStepsVal / Math.max(85, cadenceSpm)));
-        const autoSession: ActivitySession = {
-          id: autoSessionId,
-          dateLabel: latestBucket?.date ?? 'Today',
-          timeLabel: 'Auto-synced',
-          title: 'Google Health Daily Stride',
-          type: cadenceSpm >= 135 ? 'Run' : 'Walk',
-          steps: todayStepsVal,
-          distanceKm,
-          durationMin,
-          avgCadenceSpm: cadenceSpm,
-          attestationHash: generateProofHash(),
-          verified: true,
-          timeframeBucket: '7D',
-        };
-        setSessions((prev) => [
-          autoSession,
-          ...prev.filter((s) => s.id !== autoSessionId),
-        ]);
+        setSessions((prev) => {
+          const existing = prev.find((s) => s.id === autoSessionId);
+          const autoSession: ActivitySession = {
+            id: autoSessionId,
+            dateLabel: latestBucket?.date ?? 'Today',
+            timeLabel: 'Auto-synced',
+            title: 'Google Health Daily Stride',
+            type: cadenceSpm >= 135 ? 'Run' : 'Walk',
+            steps: todayStepsVal,
+            distanceKm,
+            durationMin,
+            avgCadenceSpm: cadenceSpm,
+            attestationHash: existing?.attestationHash ?? generateProofHash(),
+            verified: true,
+            timeframeBucket: '7D',
+          };
+          return [autoSession, ...prev.filter((s) => s.id !== autoSessionId)];
+        });
       }
 
       // Automatically attest today's steps to active & 24h-grace vaults
@@ -886,15 +941,15 @@ export default function App() {
   }) => {
     setHealth((prev) => ({ ...prev, syncing: true, error: null }));
     try {
-      const { user, accessToken } = await signInGoogleHealth(options);
+      const { userName, userEmail, userPhotoUrl, accessToken } = await signInGoogleHealth(options);
       const syncResult = await fetchGoogleHealthSteps(accessToken);
 
       applyGoogleHealthSteps(
         syncResult.todaySteps,
         syncResult.weeklyCadence,
-        user.displayName,
-        user.email,
-        user.photoURL,
+        userName,
+        userEmail,
+        userPhotoUrl,
         { lastSyncedLabel: 'Just now', needsTokenRefresh: false }
       );
 
@@ -902,7 +957,7 @@ export default function App() {
         {
           id: `notif-${Date.now()}`,
           title: 'Google Health Synced',
-          detail: `Synced ${syncResult.todaySteps.toLocaleString()} steps today (${syncResult.totalSteps7d.toLocaleString()} steps over 7 days) from ${user.email || 'Google Fit'}.`,
+          detail: `Synced ${syncResult.todaySteps.toLocaleString()} steps today (${syncResult.totalSteps7d.toLocaleString()} steps over 7 days) from ${userEmail || 'Google Fit'}.`,
           timestamp: 'Just now',
           read: false,
           kind: 'attestation',
@@ -1008,6 +1063,15 @@ export default function App() {
     asset: StakeAsset = 'USDC'
   ) => {
     const xlmAmount = usdcToXlm(amountUsdc, xlmPriceUsd);
+    const nextUsdcBalance =
+      asset === 'USDC'
+        ? Math.max(0, Number((wallet.usdcBalance - amountUsdc).toFixed(2)))
+        : wallet.usdcBalance;
+    const nextXlmBalance =
+      asset === 'XLM'
+        ? Math.max(0, Number((wallet.xlmBalance - xlmAmount).toFixed(2)))
+        : wallet.xlmBalance;
+
     setWallet((prev) => ({
       ...prev,
       usdcBalance:
@@ -1019,6 +1083,14 @@ export default function App() {
           ? Math.max(0, Number((prev.xlmBalance - xlmAmount).toFixed(2)))
           : prev.xlmBalance,
     }));
+    const existingSnapshot = getPersistedWalletSession();
+    if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
+      savePersistedWalletSession({
+        ...existingSnapshot,
+        usdcBalance: nextUsdcBalance,
+        xlmBalance: nextXlmBalance,
+      });
+    }
     setVaults((prev) =>
       prev.map((v) => {
         if (v.id !== vaultId) return v;
@@ -1085,11 +1157,26 @@ export default function App() {
     const payoutXlm = usdcToXlm(payoutUsd, xlmPriceUsd);
     const isXlm = target.stakeAsset === 'XLM';
 
+    const nextUsdcBalance = !isXlm
+      ? Number((wallet.usdcBalance + payoutUsd).toFixed(2))
+      : wallet.usdcBalance;
+    const nextXlmBalance = isXlm
+      ? Number((wallet.xlmBalance + payoutXlm).toFixed(2))
+      : wallet.xlmBalance;
+
     setWallet((prev) => ({
       ...prev,
       usdcBalance: !isXlm ? Number((prev.usdcBalance + payoutUsd).toFixed(2)) : prev.usdcBalance,
       xlmBalance: isXlm ? Number((prev.xlmBalance + payoutXlm).toFixed(2)) : prev.xlmBalance,
     }));
+    const existingSnapshot = getPersistedWalletSession();
+    if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
+      savePersistedWalletSession({
+        ...existingSnapshot,
+        usdcBalance: nextUsdcBalance,
+        xlmBalance: nextXlmBalance,
+      });
+    }
     setVaults((prev) =>
       prev.map((v) => (v.id === vaultId ? { ...v, yieldClaimed: true } : v))
     );
@@ -1270,6 +1357,15 @@ export default function App() {
       roster: initialRoster,
     };
 
+    const nextUsdcBalance =
+      payload.stakeAsset === 'USDC'
+        ? Math.max(0, Number((wallet.usdcBalance - payload.depositUsdc).toFixed(2)))
+        : wallet.usdcBalance;
+    const nextXlmBalance =
+      payload.stakeAsset === 'XLM'
+        ? Math.max(0, Number((wallet.xlmBalance - xlmDeposit).toFixed(2)))
+        : wallet.xlmBalance;
+
     setWallet((prev) => ({
       ...prev,
       usdcBalance:
@@ -1281,6 +1377,14 @@ export default function App() {
           ? Math.max(0, Number((prev.xlmBalance - xlmDeposit).toFixed(2)))
           : prev.xlmBalance,
     }));
+    const existingSnapshot = getPersistedWalletSession();
+    if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
+      savePersistedWalletSession({
+        ...existingSnapshot,
+        usdcBalance: nextUsdcBalance,
+        xlmBalance: nextXlmBalance,
+      });
+    }
     setVaults((prev) => [newVault, ...prev]);
     setInspectedVaultId(newVault.id);
     setNotifications((prev) => [

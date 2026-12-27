@@ -18,7 +18,7 @@ interface WalletHealthModalProps {
   onVeilAppConnect: () => void;
   onVeilSignIn: () => Promise<void>;
   onVeilRegister: (username: string) => Promise<void>;
-  onVeilConnectAddress: (address: string) => Promise<void>;
+  onVeilConnectAddress: (address: string) => Promise<boolean>;
   onVeilVerifySignature: () => Promise<string | null>;
   onDisconnectWallet: () => void;
   onConnectFreighter: () => Promise<void>;
@@ -73,9 +73,11 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
   const handleAddressSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualAddress.trim()) return;
-    await onVeilConnectAddress(manualAddress.trim());
-    setManualAddress('');
-    setShowAddressInput(false);
+    const ok = await onVeilConnectAddress(manualAddress.trim());
+    if (ok) {
+      setManualAddress('');
+      setShowAddressInput(false);
+    }
   };
 
   const handleTestSignature = async () => {

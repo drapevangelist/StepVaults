@@ -70,9 +70,9 @@ export const MilestoneVaultsView: React.FC<MilestoneVaultsViewProps> = ({
       joinAsset === 'XLM'
         ? `Deposited ${xlmReq.toFixed(2)} XLM (~$${depositUsd.toFixed(2)} USDC) into ${
             stakingVault.title
-          } via ${wallet.provider === 'veil' ? 'Veil Passkey' : wallet.sep10Signer}.`
+          } via ${wallet.authMethodLabel}.`
         : `Deposited $${depositUsd.toFixed(2)} USDC into ${stakingVault.title} via ${
-            wallet.provider === 'veil' ? 'Veil Passkey' : wallet.sep10Signer
+            wallet.authMethodLabel
           }.`
     );
     setStakingVault(null);
@@ -621,6 +621,15 @@ export const MilestoneVaultsView: React.FC<MilestoneVaultsViewProps> = ({
               ). An extra <strong>24-hour sync window</strong> runs after the final day before
               payment settles.
             </div>
+
+            {(joinAsset === 'XLM'
+              ? usdcToXlm(stakingVault.depositUsdc, xlmPriceUsd) > wallet.xlmBalance
+              : stakingVault.depositUsdc > wallet.usdcBalance) && (
+              <div className="text-[12px] font-medium text-error">
+                Insufficient {joinAsset} balance in your connected wallet for this deposit. Switch
+                asset or fund your wallet first.
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button

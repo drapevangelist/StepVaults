@@ -20,7 +20,7 @@ interface OnboardingLandingProps {
   onVeilAppConnect: () => void;
   onVeilSignIn: () => Promise<void>;
   onVeilRegister: (username: string) => Promise<void>;
-  onVeilConnectAddress: (address: string) => Promise<void>;
+  onVeilConnectAddress: (address: string) => Promise<boolean>;
   onDisconnectWallet: () => void;
   onConnectFreighter: () => Promise<void>;
   onConnectGoogleHealth: () => Promise<void>;
@@ -77,9 +77,11 @@ export const OnboardingLanding: React.FC<OnboardingLandingProps> = ({
   const handleAddressSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualAddress.trim()) return;
-    await onVeilConnectAddress(manualAddress.trim());
-    setManualAddress('');
-    setShowAddressInput(false);
+    const ok = await onVeilConnectAddress(manualAddress.trim());
+    if (ok) {
+      setManualAddress('');
+      setShowAddressInput(false);
+    }
   };
 
   return (
@@ -399,11 +401,26 @@ export const OnboardingLanding: React.FC<OnboardingLandingProps> = ({
                 )}
 
                 {veilError && (
-                  <div className="rounded-xl bg-error-container text-on-error-container px-3.5 py-2.5 text-[12px] leading-snug flex items-start gap-2">
-                    <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
-                      info
-                    </span>
-                    <span>{veilError}</span>
+                  <div className="rounded-xl bg-error-container text-on-error-container px-3.5 py-2.5 text-[12px] leading-snug flex flex-col gap-1.5">
+                    <div className="flex items-start gap-2">
+                      <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                        info
+                      </span>
+                      <span>{veilError}</span>
+                    </div>
+                    {!showOtherWallets && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowOtherWallets(true);
+                          setShowAddressInput(true);
+                          setShowPasskeyTools(false);
+                        }}
+                        className="self-start ml-6 text-[11px] font-bold underline"
+                      >
+                        Enter your C... / G... address instead
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

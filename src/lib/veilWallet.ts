@@ -389,18 +389,25 @@ export function getVeilConnectGlobal(): VeilConnectGlobal | null {
   return win.VeilConnect ?? null;
 }
 
-export function connectWithVeilApp(appId: string = VEIL_CONNECT_APP_ID): Promise<{
+export async function connectWithVeilApp(appId: string = VEIL_CONNECT_APP_ID): Promise<{
   address: string;
   network?: string;
 }> {
   const sdk = getVeilConnectGlobal();
   if (!sdk) {
-    return Promise.reject(
-      new Error(
-        'Veil Connect script is still loading or blocked by an ad blocker. Please try again, or paste your Veil C... address below.'
-      )
+    throw new Error(
+      'Veil Connect script is still loading or blocked by an ad blocker. Please try again, or paste your Veil C... address below.'
     );
   }
   const client = sdk.init({ app: appId });
-  return client.connect();
+  const raw = (await client.connect()) as
+    | { address?: string; walletAddress?: string; publicKey?: string; network?: string }
+    | string;
+  if (typeof raw === 'string') {
+    return { address: raw };
+  }
+  return {
+    address: raw?.address || raw?.walletAddress || raw?.publicKey || '',
+    network: raw?.network,
+  };
 }
