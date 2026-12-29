@@ -94,7 +94,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Top Mobile-First Botanical Telemetry Hero */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
             <section className="lg:col-span-8 bg-primary text-on-primary rounded-[1.75rem] sm:rounded-[2rem] p-5 sm:p-8 shadow-md flex flex-col justify-between gap-5">
-              {/* Top Greeting & Google Health Persistence Row */}
+              {/* Top Greeting & Fitbit Persistence Row */}
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-primary-fixed">
@@ -121,10 +121,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {health.syncing
                       ? 'Syncing'
                       : health.needsTokenRefresh
-                        ? 'Refresh Fit'
+                        ? 'Refresh Sync'
                         : health.connected
-                          ? 'Sync Fit'
-                          : 'Link Fit'}
+                          ? 'Sync Health'
+                          : 'Link Health'}
                   </span>
                 </button>
               </div>
@@ -273,7 +273,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {/* Persistent Refresh Notice if Google OAuth 1h token expired after leaving site */}
+          {/* Persistent Refresh Notice if Fitbit session requires refresh */}
           {health.connected && health.needsTokenRefresh && (
             <div className="bg-surface-container-lowest border border-outline-variant/40 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -281,7 +281,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   directions_walk
                 </span>
                 <p className="text-[13px] text-on-surface leading-snug">
-                  Google Health stays linked while you’re away. Tap refresh to pull steps walked
+                  Your health stream stays linked while you’re away. Tap refresh to pull steps walked
                   since your last visit.
                 </p>
               </div>
@@ -291,7 +291,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 disabled={health.syncing}
                 className="min-h-[40px] px-4 rounded-xl bg-primary text-on-primary text-[12px] font-semibold shrink-0 disabled:opacity-60"
               >
-                {health.syncing ? 'Refreshing...' : 'Refresh Fit'}
+                {health.syncing ? 'Refreshing...' : 'Refresh Sync'}
               </button>
             </div>
           )}
@@ -427,7 +427,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       Auto-Synced Step Activity
                     </h3>
                     <p className="text-[12px] text-on-surface-variant">
-                      Automatically recorded from Google Health
+                      Automatically recorded from Google Fit &amp; Fitbit
                     </p>
                   </div>
                   <button

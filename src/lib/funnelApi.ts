@@ -220,7 +220,7 @@ export async function submitMobileHandoffSteps(payload: {
     throw new Error(outcome.message);
   }
   throw new Error(
-    'Desktop cross-device handoff polling requires the full-stack server session. Use Google Health directly on this device.'
+    'Desktop cross-device handoff polling requires the full-stack server session. Connect Fitbit directly on this device.'
   );
 }
 
@@ -230,7 +230,7 @@ export async function signStepAttestation(payload: {
   network: StellarNetwork;
   vaultId: string;
   dailyStepTarget: number;
-  source: 'google_fit_oauth' | 'android_health_connect';
+  source: 'fitbit_oauth' | 'android_health_connect' | 'google_fit_oauth';
   dailyBuckets: Array<{
     dayIndex?: number;
     date?: string;
@@ -241,10 +241,16 @@ export async function signStepAttestation(payload: {
   todaySteps: number;
   googleAccessToken?: string | null;
 }): Promise<SignedStepAttestation> {
+  const { googleAccessToken, ...bodyPayload } = payload;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (googleAccessToken) {
+    headers.Authorization = `Bearer ${googleAccessToken}`;
+  }
   const outcome = await safeFetchApiJson<SignedStepAttestation>('/api/attestation/sign', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    credentials: 'include',
+    headers,
+    body: JSON.stringify(bodyPayload),
   });
 
   if (outcome.kind === 'ok') {
@@ -338,7 +344,11 @@ export async function signStepAttestation(payload: {
     checks: [
       `Bound session nonce verified for ${shortWallet}`,
       `Allowlisted source: ${
-        payload.source === 'google_fit_oauth' ? 'Google Fit OAuth' : 'Android Health Connect'
+        payload.source === 'fitbit_oauth'
+          ? 'Fitbit OAuth 2.0'
+          : payload.source === 'android_health_connect'
+            ? 'Android Health Connect'
+            : 'Google Fit OAuth'
       }`,
       `Deduplicated ${deduplicatedDays.length || 1} day_index window buckets`,
       'Cadence & daily step velocity anti-cheat passed',

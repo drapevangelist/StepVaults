@@ -94,7 +94,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onOpenWalletModal}
             className="hidden md:inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors min-h-[40px]"
-            title="Manage Stellar Wallet & Google Health Sync"
+            title="Manage Stellar Wallet & Health Sync"
           >
             <span className="material-symbols-outlined text-[17px] text-primary">
               account_balance_wallet
@@ -127,10 +127,10 @@ export const Header: React.FC<HeaderProps> = ({
               {health.syncing
                 ? 'Syncing...'
                 : health.needsTokenRefresh
-                  ? 'Refresh Fit'
+                  ? 'Refresh Sync'
                   : health.connected
                     ? 'Synced'
-                    : 'Link Fit'}
+                    : 'Link Health'}
             </span>
           </button>
 

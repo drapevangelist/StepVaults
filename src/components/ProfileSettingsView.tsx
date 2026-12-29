@@ -221,7 +221,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                 Biometric Oracle &amp; Privacy Rituals
               </h2>
               <p className="text-[13px] text-on-surface-variant">
-                Google Health API status: {health.connected ? 'Connected' : 'Not linked'} · Last
+                Health Stream status: {health.connected ? `Connected (${health.activeSource === 'fitbit' ? 'Fitbit' : health.activeSource === 'export' ? 'Health Export' : 'Google Fit'})` : 'Not linked'} · Last
                 synced: {health.lastSyncedLabel}
               </p>
             </div>

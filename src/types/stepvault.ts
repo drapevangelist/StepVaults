@@ -49,7 +49,7 @@ export interface SignedStepAttestation {
   dayIndex: number;
   deadline: number;
   nonce: string;
-  source: 'google_fit_oauth' | 'android_health_connect';
+  source: 'fitbit_oauth' | 'android_health_connect' | 'google_fit_oauth';
   lastSyncedAt: number;
   signature: string;
   signerPublicKey: string;
@@ -105,6 +105,9 @@ export interface HealthSyncState {
   error: string | null;
   syncedDaysCount: number;
   needsTokenRefresh?: boolean;
+  configured?: boolean;
+  redirectUri?: string;
+  activeSource?: 'google_fit' | 'fitbit' | 'export' | null;
 }
 
 export type VaultStatus = 'active' | 'available' | 'grace_sync' | 'completed';

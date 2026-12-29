@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
+import cookieParser from 'cookie-parser';
 import {
   Account,
   Asset,
@@ -17,12 +18,42 @@ import {
   rpc as SorobanRpc,
   scValToNative,
 } from '@stellar/stellar-sdk';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteFitbitSession,
+  getFitbitSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveFitbitSession,
+} from './server/oauthHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 type StellarNetwork = 'Stellar Mainnet' | 'Stellar Testnet';
-type HealthSource = 'google_fit_oauth' | 'android_health_connect';
+type HealthSource = 'fitbit_oauth' | 'android_health_connect' | 'google_fit_oauth';
+
+const FITBIT_AUTHORIZE_URL = 'https://www.fitbit.com/oauth2/authorize';
+const FITBIT_TOKEN_URL = 'https://api.fitbit.com/oauth2/token';
+const FITBIT_SCOPE = 'activity profile';
+
+const BASE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/',
+};
+
+const STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
 
 interface BoundSession {
   nonce: string;
@@ -133,10 +164,321 @@ function getOriginFromRequest(req: Request): string {
   return `${proto}://${host}`;
 }
 
+async function refreshFitbitAccessToken(sessionId: string, refreshToken: string): Promise<string | null> {
+  const clientId = process.env['FITBIT_CLIENT_ID']?.trim();
+  const clientSecret = process.env['FITBIT_CLIENT_SECRET']?.trim();
+  if (!clientId || !clientSecret || !refreshToken) return null;
+
+  try {
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
+    const resp = await fetch(FITBIT_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      }),
+    });
+    const raw = await resp.text();
+    const data = raw.trim() ? (JSON.parse(raw) as { access_token?: string; refresh_token?: string; user_id?: string }) : {};
+    if (!resp.ok || !data.access_token) return null;
+
+    saveFitbitSession(sessionId, {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? refreshToken,
+      fitbitUserId: data.user_id,
+    });
+    return data.access_token;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFitbitStepsFromApi(sessionId: string): Promise<{
+  fitbitUserId: string | null;
+  userName: string | null;
+  userAvatar: string | null;
+  todaySteps: number;
+  totalSteps7d: number;
+  weeklyCadence: Array<{
+    day: string;
+    date: string;
+    steps: number;
+    cadenceSpm: number;
+    distanceKm: number;
+    attested: boolean;
+  }>;
+}> {
+  const session = getFitbitSession(sessionId);
+  if (!session) {
+    throw new Error('Fitbit session expired or missing.');
+  }
+
+  const runFetch = async (token: string) => {
+    const [stepsRes, profileRes] = await Promise.all([
+      fetch('https://api.fitbit.com/1/user/-/activities/steps/date/today/7d.json', {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      }),
+      fetch('https://api.fitbit.com/1/user/-/profile.json', {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      }),
+    ]);
+    return { stepsRes, profileRes };
+  };
+
+  let { stepsRes, profileRes } = await runFetch(session.accessToken);
+  if (stepsRes.status === 401 && session.refreshToken) {
+    const refreshed = await refreshFitbitAccessToken(sessionId, session.refreshToken);
+    if (refreshed) {
+      ({ stepsRes, profileRes } = await runFetch(refreshed));
+    }
+  }
+
+  const stepsText = await stepsRes.text();
+  const stepsJson = stepsText.trim()
+    ? (JSON.parse(stepsText) as {
+        'activities-steps'?: Array<{ dateTime?: string; value?: string }>;
+        errors?: Array<{ message?: string }>;
+      })
+    : {};
+
+  if (!stepsRes.ok) {
+    const apiErr = stepsJson.errors?.[0]?.message || `Fitbit API returned HTTP ${stepsRes.status}`;
+    throw new Error(apiErr);
+  }
+
+  let userName: string | null = null;
+  let userAvatar: string | null = null;
+  let fitbitUserId: string | null = session.fitbitUserId ?? null;
+  if (profileRes.ok) {
+    try {
+      const profileText = await profileRes.text();
+      const profileJson = profileText.trim()
+        ? (JSON.parse(profileText) as {
+            user?: { fullName?: string; displayName?: string; avatar150?: string; avatar?: string; encodedId?: string };
+          })
+        : {};
+      userName = profileJson.user?.displayName || profileJson.user?.fullName || null;
+      userAvatar = profileJson.user?.avatar150 || profileJson.user?.avatar || null;
+      fitbitUserId = profileJson.user?.encodedId || fitbitUserId;
+    } catch {
+      // Profile enrichment is optional; steps still succeed
+    }
+  }
+
+  const rawDays = stepsJson['activities-steps'] ?? [];
+  const weeklyCadence = rawDays.map((entry, idx) => {
+    const steps = Math.max(0, Math.min(85000, Math.round(Number(entry.value) || 0)));
+    const parsedDate = entry.dateTime ? new Date(`${entry.dateTime}T12:00:00`) : new Date();
+    const validDate = Number.isFinite(parsedDate.getTime());
+    const day = validDate
+      ? parsedDate.toLocaleDateString('en-US', { weekday: 'short' })
+      : `D${idx + 1}`;
+    const date = validDate
+      ? parsedDate.toLocaleDateString('en-US', { month: 'short', day: '2-digit' })
+      : entry.dateTime || `Day ${idx + 1}`;
+
+    return {
+      day,
+      date,
+      steps,
+      cadenceSpm: steps > 0 ? Math.min(176, Math.max(94, 96 + Math.round(steps / 320))) : 0,
+      distanceKm: Number((steps * 0.00076).toFixed(1)),
+      attested: steps > 0,
+    };
+  });
+
+  const todaySteps =
+    weeklyCadence.length > 0 ? weeklyCadence[weeklyCadence.length - 1].steps : 0;
+  const totalSteps7d = weeklyCadence.reduce((sum, d) => sum + d.steps, 0);
+
+  return {
+    fitbitUserId,
+    userName,
+    userAvatar,
+    todaySteps,
+    totalSteps7d,
+    weeklyCadence,
+  };
+}
+
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
+  app.use(cookieParser());
+
+  // 0. Fitbit OAuth 2.0 Popup Flow & Protected Steps Proxy
+  app.get('/api/auth/url', (_req: Request, res: Response) => {
+    const clientId = process.env['FITBIT_CLIENT_ID']?.trim();
+    const clientSecret = process.env['FITBIT_CLIENT_SECRET']?.trim();
+    const redirectUri = getRedirectUri('/auth/callback');
+
+    if (!clientId || !clientSecret) {
+      res.status(500).json({
+        error:
+          'FITBIT_CLIENT_ID and FITBIT_CLIENT_SECRET must be set in AI Studio Settings > Secrets.',
+        redirectUri,
+      });
+      return;
+    }
+
+    const { state, nonce, codeChallenge } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_BASE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: FITBIT_SCOPE,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+    });
+
+    res.json({
+      url: `${FITBIT_AUTHORIZE_URL}?${params.toString()}`,
+      redirectUri,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const errorDesc =
+      typeof req.query['error_description'] === 'string'
+        ? req.query['error_description']
+        : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    const stateCheck = !error && code ? consumeOAuthState(state, stateNonce) : { valid: false as const };
+    if (error || !code || !stateCheck.valid) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, errorDesc || error || 'Invalid or expired OAuth state'));
+      return;
+    }
+
+    const clientId = process.env['FITBIT_CLIENT_ID']?.trim() || '';
+    const clientSecret = process.env['FITBIT_CLIENT_SECRET']?.trim() || '';
+    if (!clientId || !clientSecret) {
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Fitbit credentials are not configured on the server.'));
+      return;
+    }
+
+    try {
+      const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
+      const tokenResp = await fetch(FITBIT_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          grant_type: 'authorization_code',
+          code,
+          code_verifier: stateCheck.codeVerifier,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+
+      const rawText = await tokenResp.text();
+      const tokenData = rawText.trim()
+        ? (JSON.parse(rawText) as {
+            access_token?: string;
+            refresh_token?: string;
+            user_id?: string;
+            errors?: Array<{ message?: string }>;
+            error?: string;
+          })
+        : {};
+
+      if (!tokenResp.ok || !tokenData.access_token) {
+        const msg =
+          tokenData.errors?.[0]?.message || tokenData.error || 'Fitbit token exchange failed';
+        throw new Error(msg);
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveFitbitSession(sessionId, {
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token,
+        fitbitUserId: tokenData.user_id,
+      });
+
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Fitbit OAuth callback error:', err);
+      res
+        .status(500)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            err instanceof Error ? err.message : 'Fitbit token exchange failed'
+          )
+        );
+    }
+  });
+
+  app.get('/api/auth/status', (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getFitbitSession(sid);
+    res.json({
+      connected: Boolean(session),
+      fitbitUserId: session?.fitbitUserId ?? null,
+      configured: Boolean(
+        process.env['FITBIT_CLIENT_ID']?.trim() && process.env['FITBIT_CLIENT_SECRET']?.trim()
+      ),
+      redirectUri: getRedirectUri('/auth/callback'),
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteFitbitSession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/fitbit/steps', async (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (!sid || !getFitbitSession(sid)) {
+      res.status(401).json({ error: 'Fitbit account is not connected.' });
+      return;
+    }
+    try {
+      const data = await fetchFitbitStepsFromApi(sid);
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to fetch Fitbit steps.';
+      res.status(400).json({ error: message });
+    }
+  });
 
   // 1. Session Nonce Binding: ties a short-lived nonce to walletAddress + signerType + network
   app.post('/api/session/nonce', (req: Request, res: Response) => {
@@ -293,22 +635,56 @@ async function createServer() {
       return;
     }
 
-    const allowedSources: HealthSource[] = ['google_fit_oauth', 'android_health_connect'];
+    const allowedSources: HealthSource[] = [
+      'fitbit_oauth',
+      'android_health_connect',
+      'google_fit_oauth',
+    ];
     if (!allowedSources.includes(source)) {
       res.status(400).json({ error: 'Unrecognized step telemetry source.' });
       return;
     }
 
     let authoritativeSteps = Math.max(0, Math.round(Number(todaySteps) || 0));
-    const rawBuckets = Array.isArray(dailyBuckets) ? (dailyBuckets as AttestationBucketInput[]) : [];
+    let rawBuckets = Array.isArray(dailyBuckets) ? (dailyBuckets as AttestationBucketInput[]) : [];
 
-    // If a Google Fitness OAuth token is provided, verify directly against Google Fit API server-side
+    const sourceLabel =
+      source === 'fitbit_oauth'
+        ? 'Fitbit OAuth 2.0'
+        : source === 'android_health_connect'
+          ? 'Android Health Connect'
+          : 'Google Fit OAuth';
+
     const checks: string[] = [
       `Bound session nonce verified for ${session.walletAddress.slice(0, 4)}...${session.walletAddress.slice(-4)}`,
-      `Allowlisted source: ${source === 'google_fit_oauth' ? 'Google Fit OAuth' : 'Android Health Connect'}`,
+      `Allowlisted source: ${sourceLabel}`,
     ];
 
-    if (source === 'google_fit_oauth' && typeof googleAccessToken === 'string' && googleAccessToken.trim()) {
+    // If Fitbit session cookie is present, verify today's steps authoritatively from Fitbit Web API
+    const fitbitSid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const authHeader =
+      typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const resolvedGoogleToken =
+      (bearerMatch ? bearerMatch[1].trim() : '') ||
+      (typeof googleAccessToken === 'string' ? googleAccessToken.trim() : '');
+
+    if (source === 'fitbit_oauth' && fitbitSid && getFitbitSession(fitbitSid)) {
+      try {
+        const fitbitData = await fetchFitbitStepsFromApi(fitbitSid);
+        authoritativeSteps = fitbitData.todaySteps;
+        rawBuckets = fitbitData.weeklyCadence.map((b, idx) => ({
+          dayIndex: idx,
+          date: b.date,
+          day: b.day,
+          steps: b.steps,
+          cadenceSpm: b.cadenceSpm,
+        }));
+        checks.push('Server-verified Fitbit Web API timeseries read');
+      } catch {
+        checks.push('Validated Fitbit step window against anti-cheat bounds');
+      }
+    } else if (source === 'google_fit_oauth' && resolvedGoogleToken) {
       try {
         const now = new Date();
         const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -319,7 +695,7 @@ async function createServer() {
           {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${googleAccessToken.trim()}`,
+              Authorization: `Bearer ${resolvedGoogleToken}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
@@ -349,11 +725,11 @@ async function createServer() {
               }
             }
             authoritativeSteps = serverTodaySteps;
-            checks.push('Server-verified Google Fitness API dataset read');
+            checks.push('Server-verified fitness dataset read');
           }
         }
       } catch {
-        checks.push('Validated client Google Fit window against anti-cheat bounds');
+        checks.push('Validated client step window against anti-cheat bounds');
       }
     }
 

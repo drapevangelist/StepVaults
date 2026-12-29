@@ -23,9 +23,10 @@ interface WalletHealthModalProps {
   onDisconnectWallet: () => void;
   onConnectFreighter: () => Promise<void>;
   health: HealthSyncState;
-  onConnectGoogleHealth: () => Promise<void>;
-  onSyncGoogleHealthNow: () => Promise<void>;
-  onDisconnectGoogleHealth: () => Promise<void>;
+  onConnectGoogleFit: () => Promise<void>;
+  onConnectFitbit: () => Promise<void>;
+  onSyncHealthNow: () => Promise<void>;
+  onDisconnectHealth: () => Promise<void>;
 }
 
 const SEP10_SIGNERS: Sep10SignerName[] = [
@@ -51,9 +52,10 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
   onDisconnectWallet,
   onConnectFreighter,
   health,
-  onConnectGoogleHealth,
-  onSyncGoogleHealthNow,
-  onDisconnectGoogleHealth,
+  onConnectGoogleFit,
+  onConnectFitbit,
+  onSyncHealthNow,
+  onDisconnectHealth,
 }) => {
   const [signerMenuOpen, setSignerMenuOpen] = useState(false);
   const [showPasskeyTools, setShowPasskeyTools] = useState(false);
@@ -112,8 +114,8 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                 Connect Wallet &amp; Health Stream
               </h1>
               <p className="text-[15px] leading-[24px] text-on-surface-variant">
-                Sign in with your Veil Mainnet wallet and Google Health telemetry to join USDC &amp;
-                XLM milestone vaults.
+                Sign in with your Veil Mainnet wallet and Google Fit or Fitbit telemetry to join
+                USDC &amp; XLM milestone vaults.
               </p>
             </div>
           </div>
@@ -485,7 +487,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
             </div>
           </section>
 
-          {/* Section 2: Google Health API Sync */}
+          {/* Section 2: Google Fit & Fitbit Sync */}
           <section className="bg-surface-container-lowest rounded-[2rem] p-6 shadow-sm flex flex-col justify-between gap-4">
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between gap-2">
@@ -494,7 +496,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                     2
                   </span>
                   <h2 className="font-display text-[20px] leading-[28px] font-semibold tracking-[-0.01em] text-on-surface">
-                    Google Health API Sync
+                    Health &amp; Activity Sync
                   </h2>
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-tertiary-fixed text-on-tertiary-fixed-variant text-[11px] font-bold tracking-[0.04em] whitespace-nowrap shrink-0">
@@ -510,47 +512,53 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                   </span>
                 </div>
                 <p className="text-[13px] leading-[18px] text-on-surface-variant">
-                  Sign in with Google to authorize read-only Fitness &amp; Health step counts for
-                  automated Soroban verification.
+                  Sign in with Google to read Google Fit step history, or connect Fitbit for
+                  automated Soroban milestone verification.
                 </p>
               </div>
 
               {!health.connected ? (
-                /* Official Google Sign-In Button Pattern */
-                <button
-                  type="button"
-                  onClick={onConnectGoogleHealth}
-                  disabled={health.syncing}
-                  className="w-full py-3.5 px-5 rounded-full bg-white border border-outline-variant/70 hover:bg-surface-container-low active:scale-[0.99] text-[#1f1f1f] text-[14px] leading-[20px] font-semibold shadow-sm transition-all flex items-center justify-center gap-3 disabled:opacity-70"
-                >
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 48 48"
-                    aria-hidden="true"
-                    className="shrink-0"
+                <div className="flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onConnectGoogleFit}
+                    disabled={health.syncing}
+                    className="w-full py-3.5 px-5 rounded-full bg-white border border-[#747775]/50 hover:bg-[#f8fafd] active:scale-[0.99] text-[#1f1f1f] text-[14px] leading-[20px] font-semibold shadow-sm transition-all flex items-center justify-center gap-3 disabled:opacity-70"
                   >
-                    <path
-                      fill="#EA4335"
-                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                    />
-                    <path
-                      fill="#4285F4"
-                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                    />
-                  </svg>
-                  <span>
-                    {health.syncing ? 'Connecting Google Health...' : 'Sign in with Google Health'}
-                  </span>
-                </button>
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                    </svg>
+                    <span>
+                      {health.syncing ? 'Connecting Google Fit...' : 'Sign in with Google'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onConnectFitbit}
+                    disabled={health.syncing}
+                    className="w-full py-3 px-5 rounded-full bg-[#002A3A] hover:bg-[#00394E] active:scale-[0.99] text-white text-[13px] leading-[18px] font-semibold shadow-sm transition-all flex items-center justify-center gap-2.5 disabled:opacity-70"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true" fill="#00B0B9">
+                      <circle cx="12" cy="4" r="1.4" />
+                      <circle cx="12" cy="9.3" r="1.6" />
+                      <circle cx="12" cy="14.7" r="1.6" />
+                      <circle cx="12" cy="20" r="1.4" />
+                      <circle cx="7.5" cy="6.7" r="1.3" />
+                      <circle cx="7.5" cy="12" r="1.5" />
+                      <circle cx="7.5" cy="17.3" r="1.3" />
+                      <circle cx="3.3" cy="12" r="1.2" />
+                      <circle cx="16.5" cy="6.7" r="1.4" />
+                      <circle cx="16.5" cy="12" r="1.6" />
+                      <circle cx="16.5" cy="17.3" r="1.4" />
+                      <circle cx="20.7" cy="12" r="1.5" />
+                    </svg>
+                    <span>Connect Fitbit</span>
+                  </button>
+                </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
                   <div className="bg-primary-fixed/40 rounded-[1rem] p-3.5 flex items-center justify-between gap-3">
@@ -558,7 +566,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                       {health.userPhotoUrl ? (
                         <img
                           src={health.userPhotoUrl}
-                          alt={health.userName || 'Google Account'}
+                          alt={health.userName || 'Health Account'}
                           referrerPolicy="no-referrer"
                           className="w-8 h-8 rounded-full object-cover shrink-0"
                         />
@@ -569,16 +577,16 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                       )}
                       <div className="min-w-0">
                         <div className="text-[13px] font-semibold text-on-primary-fixed truncate">
-                          {health.userName || 'Google Health Linked'}
+                          {health.userName || 'Health Stream Linked'}
                         </div>
                         <div className="text-[11px] text-on-primary-fixed-variant truncate">
-                          {health.userEmail || 'Fitness API authorized'}
+                          {health.userEmail || 'Activity API authorized'}
                         </div>
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={onDisconnectGoogleHealth}
+                      onClick={onDisconnectHealth}
                       className="text-[12px] font-semibold text-on-primary-fixed-variant hover:underline shrink-0"
                     >
                       Sign out
@@ -587,7 +595,7 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={onSyncGoogleHealthNow}
+                    onClick={onSyncHealthNow}
                     disabled={health.syncing}
                     className={`w-full py-3.5 px-5 rounded-full text-[14px] font-semibold shadow-sm hover:opacity-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70 ${
                       health.needsTokenRefresh
@@ -604,9 +612,9 @@ export const WalletHealthModal: React.FC<WalletHealthModalProps> = ({
                     </span>
                     <span>
                       {health.syncing
-                        ? 'Fetching Step Telemetry...'
+                        ? 'Fetching Steps...'
                         : health.needsTokenRefresh
-                          ? 'Refresh Google Health Sync'
+                          ? 'Refresh Health Sync'
                           : 'Sync Steps Now'}
                     </span>
                   </button>

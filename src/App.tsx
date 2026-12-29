@@ -39,10 +39,18 @@ import {
   INITIAL_WEEKLY_CADENCE,
 } from './data/initialData';
 import {
-  fetchGoogleHealthSteps,
+  disconnectFitbitSession,
+  fetchFitbitAuthStatus,
+  fetchFitbitSteps,
+  FitbitStepSyncResult,
   formatRelativeSyncTime,
+  getPersistedFitbitHealth,
+  isTrustedOAuthOrigin,
+  requestFitbitAuthorizeUrl,
+} from './lib/fitbitHealth';
+import {
+  fetchGoogleHealthSteps,
   getGoogleHealthAccessToken,
-  getPersistedGoogleHealth,
   initGoogleHealthAuth,
   signInGoogleHealth,
   signOutGoogleHealth,
@@ -142,7 +150,7 @@ export default function App() {
     []
   );
   const initialPersistedHealth = useMemo(
-    () => (typeof window !== 'undefined' ? getPersistedGoogleHealth() : null),
+    () => (typeof window !== 'undefined' ? getPersistedFitbitHealth() : null),
     []
   );
   const mobileHandoffParams = useMemo(() => parseMobileHandoffFromLocation(), []);
@@ -209,10 +217,12 @@ export default function App() {
       ? {
           ...INITIAL_HEALTH_STATE,
           connected: true,
-          needsTokenRefresh: !getGoogleHealthAccessToken(),
+          needsTokenRefresh: false,
           lastSyncedLabel: formatRelativeSyncTime(initialPersistedHealth.lastSyncedAt),
           userName: initialPersistedHealth.userName,
-          userEmail: initialPersistedHealth.userEmail,
+          userEmail: initialPersistedHealth.fitbitUserId
+            ? `Fitbit ID ${initialPersistedHealth.fitbitUserId}`
+            : null,
           userPhotoUrl: initialPersistedHealth.userPhotoUrl,
           syncedDaysCount: initialPersistedHealth.weeklyCadence?.length ?? 7,
         }
@@ -371,79 +381,185 @@ export default function App() {
     );
   }, [wallet.connected, wallet.address, health.userName, health.userPhotoUrl]);
 
-  // Listen to Firebase Auth + localStorage session state for Google Health OAuth
+  const fitbitPopupRef = useRef<Window | null>(null);
+  const fitbitPollRef = useRef<number | null>(null);
+  const prefetchedFitbitAuthRef = useRef<{ url: string; redirectUri: string; at: number } | null>(
+    null
+  );
+
+  const clearFitbitPopupPolling = () => {
+    if (fitbitPollRef.current !== null) {
+      window.clearInterval(fitbitPollRef.current);
+      fitbitPollRef.current = null;
+    }
+  };
+
+  // Hydrate Fitbit OAuth session from server cookie & listen for popup OAuth postMessage events
   useEffect(() => {
-    const unsubscribe = initGoogleHealthAuth(
-      (session) => {
-        const persisted = getPersistedGoogleHealth();
+    let active = true;
+
+    const unsubscribeFirebase = initGoogleHealthAuth(
+      (user, accessToken) => {
+        if (!active) return;
         setHealth((prev) => ({
           ...prev,
           connected: true,
-          needsTokenRefresh: session.needsTokenRefresh,
-          userName: session.userName,
-          userEmail: session.userEmail,
-          userPhotoUrl: session.userPhotoUrl,
-          lastSyncedLabel: persisted?.lastSyncedAt
-            ? formatRelativeSyncTime(persisted.lastSyncedAt)
-            : prev.lastSyncedLabel === 'Ready to link'
-              ? 'Tracking active'
-              : prev.lastSyncedLabel,
-          syncedDaysCount: persisted?.weeklyCadence?.length ?? prev.syncedDaysCount,
-        }));
-
-        if (
-          persisted?.weeklyCadence &&
-          persisted.weeklyCadence.length > 0 &&
-          typeof persisted.todaySteps === 'number'
-        ) {
-          applyGoogleHealthSteps(
-            persisted.todaySteps,
-            persisted.weeklyCadence,
-            session.userName,
-            session.userEmail,
-            session.userPhotoUrl,
-            {
-              lastSyncedLabel: formatRelativeSyncTime(persisted.lastSyncedAt),
-              needsTokenRefresh: session.needsTokenRefresh,
-            }
-          );
-        }
-
-        if (session.accessToken && !session.needsTokenRefresh) {
-          void fetchGoogleHealthSteps(session.accessToken)
-            .then((syncResult) => {
-              applyGoogleHealthSteps(
-                syncResult.todaySteps,
-                syncResult.weeklyCadence,
-                session.userName,
-                session.userEmail,
-                session.userPhotoUrl,
-                {
-                  lastSyncedLabel: 'Just now',
-                  needsTokenRefresh: false,
-                }
-              );
-            })
-            .catch(() => {
-              if (!getGoogleHealthAccessToken()) {
-                setHealth((prev) => ({ ...prev, needsTokenRefresh: true }));
-              }
-            });
-        }
-      },
-      () => {
-        setHealth((prev) => ({
-          ...prev,
-          connected: false,
           needsTokenRefresh: false,
-          userName: null,
-          userEmail: null,
-          userPhotoUrl: null,
-          lastSyncedLabel: 'Ready to link',
+          activeSource: 'google_fit',
+          userName: user.displayName ?? prev.userName,
+          userEmail: user.email ?? prev.userEmail,
+          userPhotoUrl: user.photoURL ?? prev.userPhotoUrl,
+          lastSyncedLabel: prev.lastSyncedLabel === 'Ready to link' ? 'Tracking active' : prev.lastSyncedLabel,
         }));
+        void fetchGoogleHealthSteps(accessToken, {
+          userName: user.displayName,
+          userEmail: user.email,
+          userPhotoUrl: user.photoURL,
+        })
+          .then((syncResult) => {
+            if (!active) return;
+            applyHealthSteps(
+              syncResult.todaySteps,
+              syncResult.weeklyCadence,
+              syncResult.userName,
+              syncResult.userEmail,
+              syncResult.userPhotoUrl,
+              { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'google_fit' }
+            );
+          })
+          .catch(() => {
+            // Token check or scope error surfaced on manual sync
+          });
+      },
+      (userWithNoToken) => {
+        if (!active) return;
+        setHealth((prev) => {
+          if (prev.activeSource === 'fitbit') return prev;
+          if (userWithNoToken) {
+            return {
+              ...prev,
+              connected: false,
+              needsTokenRefresh: true,
+              activeSource: null,
+              userName: userWithNoToken.displayName ?? prev.userName,
+              userEmail: userWithNoToken.email ?? prev.userEmail,
+              userPhotoUrl: userWithNoToken.photoURL ?? prev.userPhotoUrl,
+            };
+          }
+          return {
+            ...prev,
+            connected: false,
+            needsTokenRefresh: false,
+            activeSource: null,
+            lastSyncedLabel: 'Ready to link',
+          };
+        });
       }
     );
-    return () => unsubscribe();
+
+    void fetchFitbitAuthStatus().then(async (status) => {
+      if (!active) return;
+      setHealth((prev) => ({
+        ...prev,
+        configured: status.configured,
+        redirectUri: status.redirectUri,
+      }));
+
+      if (status.connected) {
+        try {
+          const syncResult = await fetchFitbitSteps();
+          if (!active) return;
+          applyHealthSteps(
+            syncResult.todaySteps,
+            syncResult.weeklyCadence,
+            syncResult.userName,
+            syncResult.fitbitUserId ? `Fitbit ID ${syncResult.fitbitUserId}` : null,
+            syncResult.userAvatar,
+            { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'fitbit' }
+          );
+        } catch {
+          if (!active) return;
+          setHealth((prev) => ({
+            ...prev,
+            connected: true,
+            needsTokenRefresh: true,
+            activeSource: 'fitbit',
+          }));
+        }
+      } else if (status.configured) {
+        void requestFitbitAuthorizeUrl()
+          .then((authData) => {
+            if (active) {
+              prefetchedFitbitAuthRef.current = { ...authData, at: Date.now() };
+            }
+          })
+          .catch(() => {
+            // Ignore silent prefetch errors; user click surfaces full diagnostics
+          });
+      }
+    });
+
+    const handleOAuthMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!fitbitPopupRef.current || event.source !== fitbitPopupRef.current) return;
+
+      const payload = event.data as { type?: string; error?: string } | null;
+      if (!payload || typeof payload.type !== 'string') return;
+
+      if (payload.type === 'OAUTH_AUTH_SUCCESS') {
+        clearFitbitPopupPolling();
+        fitbitPopupRef.current = null;
+        void fetchFitbitSteps()
+          .then((syncResult) => {
+            if (!active) return;
+            applyHealthSteps(
+              syncResult.todaySteps,
+              syncResult.weeklyCadence,
+              syncResult.userName,
+              syncResult.fitbitUserId ? `Fitbit ID ${syncResult.fitbitUserId}` : null,
+              syncResult.userAvatar,
+              { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'fitbit' }
+            );
+            setNotifications((prev) => [
+              {
+                id: `notif-${Date.now()}`,
+                title: 'Fitbit Synced',
+                detail: `Synced ${syncResult.todaySteps.toLocaleString()} steps today (${syncResult.totalSteps7d.toLocaleString()} steps over 7 days) from ${syncResult.userName || 'Fitbit'}.`,
+                timestamp: 'Just now',
+                read: false,
+                kind: 'attestation',
+              },
+              ...prev,
+            ]);
+          })
+          .catch((err) => {
+            if (!active) return;
+            setHealth((prev) => ({
+              ...prev,
+              connected: true,
+              syncing: false,
+              activeSource: 'fitbit',
+              error: err instanceof Error ? err.message : 'Unable to fetch Fitbit steps.',
+            }));
+          });
+      } else if (payload.type === 'OAUTH_AUTH_ERROR') {
+        clearFitbitPopupPolling();
+        fitbitPopupRef.current = null;
+        setHealth((prev) => ({
+          ...prev,
+          syncing: false,
+          error: payload.error || 'Fitbit authorization failed. Please try again.',
+        }));
+      }
+    };
+
+    window.addEventListener('message', handleOAuthMessage);
+    return () => {
+      active = false;
+      unsubscribeFirebase();
+      clearFitbitPopupPolling();
+      window.removeEventListener('message', handleOAuthMessage);
+    };
   }, []);
 
   // Fetch live XLM/USD spot rate for USD-equivalent XLM staking
@@ -1004,19 +1120,24 @@ export default function App() {
     navigateFunnel('/');
   };
 
-  const applyGoogleHealthSteps = (
+  const applyHealthSteps = (
     todayStepsVal: number,
     buckets: CadenceDay[],
     userName: string | null,
     userEmail: string | null,
     userPhotoUrl: string | null,
-    meta?: { lastSyncedLabel?: string; needsTokenRefresh?: boolean }
+    meta?: {
+      lastSyncedLabel?: string;
+      needsTokenRefresh?: boolean;
+      activeSource?: 'google_fit' | 'fitbit' | 'export';
+    }
   ) => {
     setHealth((prev) => ({
       ...prev,
       connected: true,
       syncing: false,
       needsTokenRefresh: meta?.needsTokenRefresh ?? false,
+      activeSource: meta?.activeSource ?? prev.activeSource ?? 'google_fit',
       lastSyncedLabel: meta?.lastSyncedLabel ?? 'Just now',
       userName,
       userEmail,
@@ -1031,19 +1152,23 @@ export default function App() {
       const total7d = buckets.reduce((sum, b) => sum + b.steps, 0);
       const latestBucket = buckets[buckets.length - 1];
 
-      // Automatically log/refresh today's Google Health session without manual entry
+      // Automatically log/refresh today's health telemetry session without manual entry
       if (todayStepsVal > 0) {
-        const autoSessionId = `sess-ghealth-${latestBucket?.date ?? 'today'}`;
+        const autoSessionId = `sess-health-${latestBucket?.date ?? 'today'}`;
         const distanceKm = latestBucket?.distanceKm ?? Number((todayStepsVal * 0.00076).toFixed(1));
         const cadenceSpm = latestBucket?.cadenceSpm || 114;
         const durationMin = Math.max(10, Math.round(todayStepsVal / Math.max(85, cadenceSpm)));
+        const sessionTitle =
+          (meta?.activeSource ?? health.activeSource) === 'fitbit'
+            ? 'Fitbit Daily Stride'
+            : 'Google Fit Daily Stride';
         setSessions((prev) => {
           const existing = prev.find((s) => s.id === autoSessionId);
           const autoSession: ActivitySession = {
             id: autoSessionId,
             dateLabel: latestBucket?.date ?? 'Today',
             timeLabel: 'Auto-synced',
-            title: 'Google Health Daily Stride',
+            title: sessionTitle,
             type: cadenceSpm >= 135 ? 'Run' : 'Walk',
             steps: todayStepsVal,
             distanceKm,
@@ -1102,35 +1227,72 @@ export default function App() {
     }
   };
 
-  const handleConnectGoogleHealth = async (options?: {
-    refreshOnly?: boolean;
-    loginHint?: string | null;
-  }) => {
+  const handleImportHealthExport = (result: FitbitStepSyncResult) => {
+    applyHealthSteps(
+      result.todaySteps,
+      result.weeklyCadence,
+      health.userName || result.userName || 'Health Export Walker',
+      health.userEmail,
+      health.userPhotoUrl,
+      { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'export' }
+    );
+    setNotifications((prev) => [
+      {
+        id: `notif-${Date.now()}`,
+        title: 'Step Export Verified',
+        detail: `Verified ${result.todaySteps.toLocaleString()} steps today (${result.totalSteps7d.toLocaleString()} steps across ${result.weeklyCadence.length} days).`,
+        timestamp: 'Just now',
+        read: false,
+        kind: 'attestation',
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleConnectGoogleFit = async () => {
     setHealth((prev) => ({ ...prev, syncing: true, error: null }));
     try {
-      const { userName, userEmail, userPhotoUrl, accessToken } = await signInGoogleHealth(options);
-      const syncResult = await fetchGoogleHealthSteps(accessToken);
-
-      applyGoogleHealthSteps(
-        syncResult.todaySteps,
-        syncResult.weeklyCadence,
-        userName,
-        userEmail,
-        userPhotoUrl,
-        { lastSyncedLabel: 'Just now', needsTokenRefresh: false }
-      );
-
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: 'Google Health Synced',
-          detail: `Synced ${syncResult.todaySteps.toLocaleString()} steps today (${syncResult.totalSteps7d.toLocaleString()} steps over 7 days) from ${userEmail || 'Google Fit'}.`,
-          timestamp: 'Just now',
-          read: false,
-          kind: 'attestation',
-        },
-        ...prev,
-      ]);
+      const { userName, userEmail, userPhotoUrl, accessToken } = await signInGoogleHealth();
+      try {
+        const syncResult = await fetchGoogleHealthSteps(accessToken, {
+          userName,
+          userEmail,
+          userPhotoUrl,
+        });
+        applyHealthSteps(
+          syncResult.todaySteps,
+          syncResult.weeklyCadence,
+          syncResult.userName,
+          syncResult.userEmail,
+          syncResult.userPhotoUrl,
+          { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'google_fit' }
+        );
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Google Fit Synced',
+            detail: `Synced ${syncResult.todaySteps.toLocaleString()} steps today (${syncResult.totalSteps7d.toLocaleString()} steps over 7 days) from ${userEmail || 'Google Fit'}.`,
+            timestamp: 'Just now',
+            read: false,
+            kind: 'attestation',
+          },
+          ...prev,
+        ]);
+      } catch (fitErr) {
+        const fitMsg = fitErr instanceof Error ? fitErr.message : String(fitErr);
+        setHealth((prev) => ({
+          ...prev,
+          connected: true,
+          syncing: false,
+          needsTokenRefresh: false,
+          activeSource: 'google_fit',
+          lastSyncedLabel: 'Google Verified',
+          userName,
+          userEmail,
+          userPhotoUrl,
+          error: fitMsg,
+        }));
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setHealth((prev) => ({
@@ -1141,62 +1303,171 @@ export default function App() {
     }
   };
 
-  const handleSyncGoogleHealthNow = async () => {
-    const token = getGoogleHealthAccessToken();
-    if (!token) {
-      await handleConnectGoogleHealth({
-        refreshOnly: Boolean(health.connected),
-        loginHint: health.userEmail,
-      });
+  const handleConnectFitbit = async () => {
+    setHealth((prev) => ({ ...prev, syncing: true, error: null }));
+    try {
+      const cached = prefetchedFitbitAuthRef.current;
+      const useCached = cached && Date.now() - cached.at < 240_000;
+      const authData = useCached ? cached : await requestFitbitAuthorizeUrl();
+      prefetchedFitbitAuthRef.current = null;
+
+      const popup = window.open(authData.url, 'oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setHealth((prev) => ({
+          ...prev,
+          syncing: false,
+          error: 'Popup blocked. Please allow popups for this site to connect your Fitbit account.',
+        }));
+        return;
+      }
+
+      fitbitPopupRef.current = popup;
+      clearFitbitPopupPolling();
+
+      fitbitPollRef.current = window.setInterval(() => {
+        if (!fitbitPopupRef.current || fitbitPopupRef.current.closed) {
+          clearFitbitPopupPolling();
+          fitbitPopupRef.current = null;
+          void fetchFitbitAuthStatus().then(async (status) => {
+            if (status.connected) {
+              try {
+                const syncResult = await fetchFitbitSteps();
+                applyHealthSteps(
+                  syncResult.todaySteps,
+                  syncResult.weeklyCadence,
+                  syncResult.userName,
+                  syncResult.fitbitUserId ? `Fitbit ID ${syncResult.fitbitUserId}` : null,
+                  syncResult.userAvatar,
+                  { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'fitbit' }
+                );
+              } catch (err) {
+                setHealth((prev) => ({
+                  ...prev,
+                  connected: true,
+                  syncing: false,
+                  activeSource: 'fitbit',
+                  error: err instanceof Error ? err.message : 'Unable to fetch Fitbit steps.',
+                }));
+              }
+            } else {
+              setHealth((prev) => ({ ...prev, syncing: false }));
+            }
+          });
+        }
+      }, 500);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setHealth((prev) => ({
+        ...prev,
+        syncing: false,
+        error: msg,
+      }));
+    }
+  };
+
+  const handleSyncHealthNow = async () => {
+    if (health.activeSource === 'google_fit') {
+      const token = getGoogleHealthAccessToken();
+      if (!token) {
+        await handleConnectGoogleFit();
+        return;
+      }
+      setHealth((prev) => ({ ...prev, syncing: true, error: null }));
+      try {
+        const syncResult = await fetchGoogleHealthSteps(token, {
+          userName: health.userName,
+          userEmail: health.userEmail,
+          userPhotoUrl: health.userPhotoUrl,
+        });
+        applyHealthSteps(
+          syncResult.todaySteps,
+          syncResult.weeklyCadence,
+          syncResult.userName,
+          syncResult.userEmail,
+          syncResult.userPhotoUrl,
+          { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'google_fit' }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const expired = msg.includes('401') || msg.toLowerCase().includes('expired');
+        setHealth((prev) => ({
+          ...prev,
+          connected: expired ? false : prev.connected,
+          syncing: false,
+          needsTokenRefresh: expired,
+          error: msg,
+        }));
+      }
       return;
     }
+
     setHealth((prev) => ({ ...prev, syncing: true, error: null }));
     try {
-      const syncResult = await fetchGoogleHealthSteps(token);
-      applyGoogleHealthSteps(
+      const syncResult = await fetchFitbitSteps();
+      applyHealthSteps(
         syncResult.todaySteps,
         syncResult.weeklyCadence,
-        health.userName,
-        health.userEmail,
-        health.userPhotoUrl,
-        { lastSyncedLabel: 'Just now', needsTokenRefresh: false }
+        syncResult.userName,
+        syncResult.fitbitUserId ? `Fitbit ID ${syncResult.fitbitUserId}` : null,
+        syncResult.userAvatar,
+        { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'fitbit' }
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const tokenExpired = !getGoogleHealthAccessToken();
+      const needsReconnect = msg.toLowerCase().includes('not connected') || msg.toLowerCase().includes('expired');
       setHealth((prev) => ({
         ...prev,
+        connected: needsReconnect ? false : prev.connected,
         syncing: false,
-        needsTokenRefresh: tokenExpired ? true : prev.needsTokenRefresh,
+        needsTokenRefresh: needsReconnect,
         error: msg,
       }));
     }
   };
 
-  const handleDisconnectGoogleHealth = async () => {
-    await signOutGoogleHealth();
+  const handleDisconnectHealth = async () => {
+    await Promise.all([signOutGoogleHealth(), disconnectFitbitSession()]);
     setHealth((prev) => ({
       ...INITIAL_HEALTH_STATE,
+      configured: prev.configured,
+      redirectUri: prev.redirectUri,
       antiSpoofEnabled: prev.antiSpoofEnabled,
       autoAttestEnabled: prev.autoAttestEnabled,
     }));
   };
 
-  // Automatically keep Google Health steps synced on tab focus & every 3 minutes once linked
+  // Automatically keep Google Fit / Fitbit steps synced on tab focus & every 3 minutes once linked
   useEffect(() => {
     if (!health.connected) return;
     const runSilentAutoSync = async () => {
-      const token = getGoogleHealthAccessToken();
-      if (!token) return;
       try {
-        const syncResult = await fetchGoogleHealthSteps(token);
-        applyGoogleHealthSteps(
-          syncResult.todaySteps,
-          syncResult.weeklyCadence,
-          health.userName,
-          health.userEmail,
-          health.userPhotoUrl
-        );
+        if (health.activeSource === 'google_fit') {
+          const token = getGoogleHealthAccessToken();
+          if (!token) return;
+          const syncResult = await fetchGoogleHealthSteps(token, {
+            userName: health.userName,
+            userEmail: health.userEmail,
+            userPhotoUrl: health.userPhotoUrl,
+          });
+          applyHealthSteps(
+            syncResult.todaySteps,
+            syncResult.weeklyCadence,
+            syncResult.userName,
+            syncResult.userEmail,
+            syncResult.userPhotoUrl,
+            { activeSource: 'google_fit' }
+          );
+        } else if (health.activeSource === 'fitbit') {
+          const syncResult = await fetchFitbitSteps();
+          applyHealthSteps(
+            syncResult.todaySteps,
+            syncResult.weeklyCadence,
+            syncResult.userName,
+            syncResult.fitbitUserId ? `Fitbit ID ${syncResult.fitbitUserId}` : null,
+            syncResult.userAvatar,
+            { activeSource: 'fitbit' }
+          );
+        }
       } catch {
         // Ignore transient background refresh errors
       }
@@ -1217,7 +1488,7 @@ export default function App() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [health.connected, health.userName, health.userEmail, health.userPhotoUrl]);
+  }, [health.connected, health.activeSource]);
 
   const handleContinueToVaults = () => {
     setWalletModalOpen(false);
@@ -1637,14 +1908,18 @@ export default function App() {
 
   const handleResetDemo = () => {
     handleDisconnectWallet();
-    void signOutGoogleHealth();
+    void handleDisconnectHealth();
     setCreatorWalletAddress(DEFAULT_CREATOR_WALLET);
     setInspectedVaultId(null);
     setCreateChallengeOpen(false);
     setHasActiveVault(false);
     setSessionNonce(null);
     setSignedAttestation(null);
-    setHealth(INITIAL_HEALTH_STATE);
+    setHealth((prev) => ({
+      ...INITIAL_HEALTH_STATE,
+      configured: prev.configured,
+      redirectUri: prev.redirectUri,
+    }));
     setDailySteps(8420);
     setDailyStepGoal(10000);
     setVaults(INITIAL_VAULTS);
@@ -1698,17 +1973,20 @@ export default function App() {
         onSessionBound={setSessionNonce}
         onAttestationSigned={setSignedAttestation}
         onReceiveHandoffSteps={(todayVal, buckets) => {
-          applyGoogleHealthSteps(
+          applyHealthSteps(
             todayVal,
             buckets,
             health.userName || 'Android Health Walker',
             health.userEmail,
             health.userPhotoUrl,
-            { lastSyncedLabel: 'Just now', needsTokenRefresh: false }
+            { lastSyncedLabel: 'Just now', needsTokenRefresh: false, activeSource: 'export' }
           );
         }}
-        onConnectGoogleHealth={() => handleConnectGoogleHealth()}
-        onSyncGoogleHealthNow={handleSyncGoogleHealthNow}
+        onConnectGoogleFit={handleConnectGoogleFit}
+        onConnectFitbit={handleConnectFitbit}
+        onSyncHealthNow={handleSyncHealthNow}
+        onDisconnectHealth={handleDisconnectHealth}
+        onImportHealthExport={handleImportHealthExport}
         onBackToGate={() => navigateFunnel('/')}
         onContinueToStake={() => navigateFunnel('/stake')}
         onResumeActiveVault={() => {
@@ -1762,7 +2040,7 @@ export default function App() {
         }}
         onSyncOrLinkHealth={() => {
           if (health.connected) {
-            void handleSyncGoogleHealthNow();
+            void handleSyncHealthNow();
           } else {
             setWalletModalOpen(true);
           }
@@ -1803,7 +2081,7 @@ export default function App() {
             onNavigate={setActiveView}
             onInspectVault={(vault) => setInspectedVaultId(vault.id)}
             onOpenWalletModal={() => setWalletModalOpen(true)}
-            onSyncHealthNow={handleSyncGoogleHealthNow}
+            onSyncHealthNow={handleSyncHealthNow}
             onOpenCreateChallenge={() => setCreateChallengeOpen(true)}
           />
         )}
@@ -1835,7 +2113,7 @@ export default function App() {
             weeklyCadence={weeklyCadence}
             dailyStepGoal={dailyStepGoal}
             health={health}
-            onSyncHealthNow={handleSyncGoogleHealthNow}
+            onSyncHealthNow={handleSyncHealthNow}
             onOpenWalletModal={() => setWalletModalOpen(true)}
           />
         )}
@@ -1888,9 +2166,10 @@ export default function App() {
         onDisconnectWallet={handleDisconnectWallet}
         onConnectFreighter={handleConnectFreighter}
         health={health}
-        onConnectGoogleHealth={() => handleConnectGoogleHealth()}
-        onSyncGoogleHealthNow={handleSyncGoogleHealthNow}
-        onDisconnectGoogleHealth={handleDisconnectGoogleHealth}
+        onConnectGoogleFit={handleConnectGoogleFit}
+        onConnectFitbit={handleConnectFitbit}
+        onSyncHealthNow={handleSyncHealthNow}
+        onDisconnectHealth={handleDisconnectHealth}
       />
 
       <VaultDetailModal

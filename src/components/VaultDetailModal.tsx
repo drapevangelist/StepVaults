@@ -172,7 +172,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
           </div>
         </div>
 
-        {/* 24-Hour Final Google Health Sync Grace Window Banner */}
+        {/* 24-Hour Final Fitbit Sync Grace Window Banner */}
         <div
           className={`px-6 sm:px-8 py-3 flex items-center justify-between gap-3 text-[12px] ${
             vault.status === 'grace_sync'
@@ -184,8 +184,8 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
             <span className="material-symbols-outlined text-[17px] shrink-0">schedule</span>
             <span>
               {vault.status === 'grace_sync'
-                ? `24-Hour Post-Game Sync Window (${vault.graceHoursRemaining ?? 24}h left): Waiting for all players' final Google Health steps to sync before finalizing payouts.`
-                : '24-Hour Final Sync Buffer: Every challenge includes an extra 24 hours after the last day ends so everyone’s final Google Health steps sync completely before payment.'}
+                ? `24-Hour Post-Game Sync Window (${vault.graceHoursRemaining ?? 24}h left): Waiting for all players' final Fitbit steps to sync before finalizing payouts.`
+                : '24-Hour Final Sync Buffer: Every challenge includes an extra 24 hours after the last day ends so everyone’s final Fitbit steps sync completely before payment.'}
             </span>
           </div>
         </div>

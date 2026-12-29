@@ -50,14 +50,14 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
-            Automatic Google Health Telemetry · On-Chain Proofs
+            Automatic Google Fit &amp; Fitbit Telemetry · On-Chain Proofs
           </span>
           <h1 className="font-display text-[32px] sm:text-[36px] leading-[44px] font-bold tracking-[-0.02em] text-on-surface mt-1">
             Activity &amp; Insights
           </h1>
           <p className="text-[15px] text-on-surface-variant max-w-2xl mt-1">
-            Steps and cadence sessions log automatically from your connected Google Health account
-            with no manual entry required.
+            Steps and cadence sessions log automatically from your connected Google Fit or Fitbit
+            account with no manual entry required.
           </p>
         </div>
 
@@ -78,12 +78,12 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
           </span>
           <span>
             {health.syncing
-              ? 'Syncing Google Health...'
+              ? 'Syncing Health...'
               : health.needsTokenRefresh
-                ? 'Refresh Google Health'
+                ? 'Refresh Sync'
                 : health.connected
-                  ? 'Sync Google Health'
-                  : 'Connect Google Health'}
+                  ? 'Sync Health'
+                  : 'Connect Health'}
           </span>
         </button>
       </div>

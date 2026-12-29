@@ -477,7 +477,7 @@ export const INITIAL_VAULTS: MilestoneVault[] = [
     id: 'vault-weekend-grace',
     title: 'Weekend 3-Day Stride ($9 / XLM)',
     subtitle:
-      'All 3 walking days finished. Currently in the 24-hour final Google Health sync window before winner and creator payouts unlock.',
+      'All 3 walking days finished. Currently in the 24-hour final Fitbit sync window before winner and creator payouts unlock.',
     status: 'grace_sync',
     stakeAsset: 'XLM',
     durationDays: 3,

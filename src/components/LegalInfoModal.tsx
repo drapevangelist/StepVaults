@@ -57,7 +57,7 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({ topic, onClose }
           <div className="space-y-3 text-[14px] leading-relaxed text-on-surface-variant">
             <p>
               StepVault reads only aggregated daily step counts and cadence variance ranges from
-              your authorized Google Health stream.
+              your authorized Fitbit stream.
             </p>
             <p>
               GPS tracks, heart-rate waveforms, and sleep schedules never leave your device. Our
@@ -71,7 +71,7 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({ topic, onClose }
           <div className="space-y-3 text-[14px] leading-relaxed text-on-surface-variant">
             <p>
               Milestone Vaults hold participant USDC and XLM stakes on Stellar Mainnet during the
-              challenge window, plus a 24-hour post-game Google Health sync buffer.
+              challenge window, plus a 24-hour post-game Fitbit sync buffer.
             </p>
             <p>
               Each deposit is divided equally by the challenge duration. Missed days forfeit 1
@@ -107,7 +107,7 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({ topic, onClose }
                   rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="e.g., Need help verifying my Freighter SEP-10 session or Google Health step sync..."
+                  placeholder="e.g., Need help verifying my Freighter SEP-10 session or Fitbit step sync..."
                   className="w-full rounded-2xl bg-surface-container-low p-3.5 text-[14px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-2 focus:outline-primary"
                   required
                 />

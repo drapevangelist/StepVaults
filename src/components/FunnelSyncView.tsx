@@ -14,6 +14,10 @@ import {
   signStepAttestation,
   submitMobileHandoffSteps,
 } from '../lib/funnelApi';
+import {
+  FitbitStepSyncResult,
+  parseHealthExportFile,
+} from '../lib/fitbitHealth';
 import { getGoogleHealthAccessToken } from '../lib/googleHealth';
 import { FunnelStepperHeader } from './FunnelStepperHeader';
 
@@ -31,8 +35,11 @@ interface FunnelSyncViewProps {
   onSessionBound: (binding: SessionNonceBinding) => void;
   onAttestationSigned: (attestation: SignedStepAttestation) => void;
   onReceiveHandoffSteps: (todaySteps: number, buckets: CadenceDay[]) => void;
-  onConnectGoogleHealth: () => Promise<void>;
-  onSyncGoogleHealthNow: () => Promise<void>;
+  onConnectGoogleFit: () => Promise<void>;
+  onConnectFitbit: () => Promise<void>;
+  onSyncHealthNow: () => Promise<void>;
+  onDisconnectHealth: () => Promise<void>;
+  onImportHealthExport: (result: FitbitStepSyncResult) => void;
   onBackToGate: () => void;
   onContinueToStake: () => void;
   onResumeActiveVault: () => void;
@@ -52,8 +59,11 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
   onSessionBound,
   onAttestationSigned,
   onReceiveHandoffSteps,
-  onConnectGoogleHealth,
-  onSyncGoogleHealthNow,
+  onConnectGoogleFit,
+  onConnectFitbit,
+  onSyncHealthNow,
+  onDisconnectHealth,
+  onImportHealthExport,
   onBackToGate,
   onContinueToStake,
   onResumeActiveVault,
@@ -62,11 +72,40 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
   const [bindingError, setBindingError] = useState<string | null>(null);
   const [signingAttestation, setSigningAttestation] = useState(false);
   const [attestationError, setAttestationError] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [showQrPanel, setShowQrPanel] = useState(false);
   const [handoffState, setHandoffState] = useState<'idle' | 'polling' | 'received'>('idle');
   const [mobileSent, setMobileSent] = useState(false);
   const [mobileSubmitting, setMobileSubmitting] = useState(false);
+
+  const handleUploadExportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAttestationError(null);
+    setExportStatus(null);
+    try {
+      const content = await file.text();
+      const parsed = parseHealthExportFile(content, file.name);
+      onImportHealthExport(parsed);
+      setExportStatus(
+        `Loaded ${parsed.todaySteps.toLocaleString()} steps today from ${file.name}`
+      );
+      if (sessionNonce) {
+        await buildSignedAttestation(
+          sessionNonce,
+          parsed.todaySteps,
+          parsed.weeklyCadence,
+          'android_health_connect'
+        );
+      }
+    } catch (err) {
+      setAttestationError(
+        err instanceof Error ? err.message : 'Unable to parse Health Connect export file.'
+      );
+    }
+  };
 
   // Bind short-lived session nonce on backend once wallet is present
   const ensureSessionNonce = async (forceRefresh = false): Promise<SessionNonceBinding | null> => {
@@ -167,7 +206,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
     bound: SessionNonceBinding,
     stepsToday: number,
     buckets: CadenceDay[],
-    source: 'google_fit_oauth' | 'android_health_connect'
+    source: 'fitbit_oauth' | 'android_health_connect' | 'google_fit_oauth'
   ) => {
     setSigningAttestation(true);
     setAttestationError(null);
@@ -200,7 +239,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
     }
   };
 
-  // Automatically request signed attestation whenever browser Google Health completes or refreshes
+  // Automatically request signed attestation whenever Google Fit or Fitbit sync completes
   useEffect(() => {
     if (
       !mobileHandoffParams &&
@@ -212,35 +251,50 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
         signedAttestation.nonce !== sessionNonce.nonce ||
         signedAttestation.steps !== dailySteps)
     ) {
-      void buildSignedAttestation(sessionNonce, dailySteps, weeklyCadence, 'google_fit_oauth');
+      const resolvedSource =
+        health.activeSource === 'fitbit' ? 'fitbit_oauth' : 'google_fit_oauth';
+      void buildSignedAttestation(sessionNonce, dailySteps, weeklyCadence, resolvedSource);
     }
-  }, [health.connected, sessionNonce?.nonce, dailySteps, signedAttestation?.nonce, signedAttestation?.steps]);
+  }, [
+    health.connected,
+    health.activeSource,
+    sessionNonce?.nonce,
+    dailySteps,
+    signedAttestation?.nonce,
+    signedAttestation?.steps,
+  ]);
 
-  const handleBrowserGoogleHealthSync = () => {
+  const handlePrimaryGoogleFitSync = () => {
     const hasValidNonce =
       sessionNonce &&
       sessionNonce.walletAddress === wallet.fullAddress &&
       sessionNonce.network === wallet.network &&
       sessionNonce.expiresAt > Date.now() + 30_000;
 
-    if (hasValidNonce) {
-      if (health.connected && getGoogleHealthAccessToken()) {
-        void onSyncGoogleHealthNow();
+    const trigger = () => {
+      if (health.connected && health.activeSource === 'google_fit' && getGoogleHealthAccessToken()) {
+        void onSyncHealthNow();
       } else {
-        // Trigger Firebase Auth popup synchronously inside the click handler to preserve user gesture
-        void onConnectGoogleHealth();
+        void onConnectGoogleFit();
       }
+    };
+
+    if (hasValidNonce) {
+      trigger();
       return;
     }
 
     void ensureSessionNonce().then((bound) => {
-      if (!bound) return;
-      if (health.connected && getGoogleHealthAccessToken()) {
-        void onSyncGoogleHealthNow();
-      } else {
-        void onConnectGoogleHealth();
-      }
+      if (bound) trigger();
     });
+  };
+
+  const handleSecondaryFitbitSync = () => {
+    if (health.connected && health.activeSource === 'fitbit' && !health.needsTokenRefresh) {
+      void onSyncHealthNow();
+    } else {
+      void onConnectFitbit();
+    }
   };
 
   const handleSendMobileHandoff = async () => {
@@ -295,10 +349,16 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
             <button
               type="button"
               disabled={health.syncing}
-              onClick={onConnectGoogleHealth}
-              className="w-full min-h-[50px] px-4 rounded-xl bg-primary text-on-primary text-[14px] font-semibold"
+              onClick={onConnectGoogleFit}
+              className="w-full min-h-[50px] px-4 rounded-xl bg-white border border-outline-variant/70 text-[#1f1f1f] text-[14px] font-semibold flex items-center justify-center gap-2.5"
             >
-              {health.syncing ? 'Reading Health Data...' : 'Read Google Health / Fit'}
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+              </svg>
+              <span>{health.syncing ? 'Connecting Google...' : 'Sign in with Google'}</span>
             </button>
           ) : (
             <div className="rounded-xl bg-surface-container-low p-4 text-[13px] tabular-nums">
@@ -306,7 +366,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
                 Today’s steps: {dailySteps.toLocaleString()}
               </div>
               <div className="text-on-surface-variant mt-0.5">
-                {weeklyCadence.length} days verified from {health.userEmail || 'Health Connect'}
+                {weeklyCadence.length} days verified from {health.userName || health.userEmail || 'Health Connect'}
               </div>
             </div>
           )}
@@ -373,8 +433,9 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
               Sync &amp; sign your step window
             </h1>
             <p className="text-[14px] sm:text-[15px] text-on-surface-variant mt-1 max-w-2xl">
-              Pair your connected wallet to a short-lived nonce, verify your step count via Google
-              Health or Android Health Connect, and preview the signed attestation before staking.
+              Pair your connected wallet to a short-lived nonce, sign in with Google to authorize
+              Google Fit step telemetry (or connect Fitbit), and preview the signed attestation
+              before staking.
             </p>
           </div>
           <button
@@ -395,56 +456,133 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Google Health OAuth + Android Health Connect QR Handoff */}
+          {/* Left: Google Fit OAuth + Fitbit + Android Health Connect QR Handoff */}
           <section className="lg:col-span-6 bg-surface-container-lowest rounded-[1.75rem] border border-outline-variant/35 p-6 sm:p-7 shadow-sm flex flex-col gap-5">
             <div>
               <h2 className="font-display text-[19px] font-bold text-on-surface">
                 1. Pull verified step telemetry
               </h2>
               <p className="text-[13px] text-on-surface-variant mt-1 leading-relaxed">
-                Web browsers cannot read on-device Android Health Connect directly. Sync with
-                Google Health here, or hand off to your Android phone via QR / deep link.
+                Authorize Google Fit step history with your Google account, connect Fitbit, or hand
+                off to Android Health Connect via QR.
               </p>
             </div>
 
-            <button
-              type="button"
-              disabled={health.syncing || bindingLoading || !sessionNonce}
-              onClick={handleBrowserGoogleHealthSync}
-              className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-white border border-outline-variant/60 text-[#1f1f1f] text-[15px] font-semibold shadow-sm hover:bg-surface-container-low disabled:opacity-60 transition-all flex items-center justify-center gap-3 whitespace-nowrap"
-            >
-              {health.syncing ? (
-                <span className="material-symbols-outlined text-[20px] text-primary animate-spin">
-                  sync
+            <div className="flex flex-col gap-2.5">
+              {/* Official Google Sign-In Button */}
+              <button
+                type="button"
+                disabled={health.syncing || bindingLoading || !sessionNonce}
+                onClick={handlePrimaryGoogleFitSync}
+                className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-white border border-[#747775]/50 hover:bg-[#f8fafd] text-[#1f1f1f] text-[15px] font-semibold shadow-sm disabled:opacity-60 transition-all flex items-center justify-center gap-3 whitespace-nowrap"
+              >
+                {health.syncing ? (
+                  <span className="material-symbols-outlined text-[20px] text-primary animate-spin">
+                    sync
+                  </span>
+                ) : (
+                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                )}
+                <span>
+                  {health.syncing
+                    ? 'Connecting...'
+                    : health.connected && health.activeSource === 'google_fit'
+                      ? `Refresh Google Fit (${health.userEmail || health.userName || 'Verified'})`
+                      : 'Sign in with Google'}
                 </span>
-              ) : (
-                <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
+              </button>
+
+              {/* Secondary Fitbit Connect */}
+              <button
+                type="button"
+                disabled={health.syncing || bindingLoading || !sessionNonce}
+                onClick={handleSecondaryFitbitSync}
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#002A3A] hover:bg-[#00394E] text-white text-[14px] font-semibold shadow-sm disabled:opacity-60 transition-all flex items-center justify-center gap-2.5 whitespace-nowrap"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true" fill="#00B0B9">
+                  <circle cx="12" cy="4" r="1.4" />
+                  <circle cx="12" cy="9.3" r="1.6" />
+                  <circle cx="12" cy="14.7" r="1.6" />
+                  <circle cx="12" cy="20" r="1.4" />
+                  <circle cx="7.5" cy="6.7" r="1.3" />
+                  <circle cx="7.5" cy="12" r="1.5" />
+                  <circle cx="7.5" cy="17.3" r="1.3" />
+                  <circle cx="3.3" cy="12" r="1.2" />
+                  <circle cx="16.5" cy="6.7" r="1.4" />
+                  <circle cx="16.5" cy="12" r="1.6" />
+                  <circle cx="16.5" cy="17.3" r="1.4" />
+                  <circle cx="20.7" cy="12" r="1.5" />
                 </svg>
+                <span>
+                  {health.connected && health.activeSource === 'fitbit'
+                    ? `Refresh Fitbit (${health.userName || 'Connected'})`
+                    : 'Or Connect Fitbit'}
+                </span>
+              </button>
+
+              {health.connected && (
+                <div className="flex items-center justify-between gap-2 px-1 text-[12px] text-on-surface-variant">
+                  <span className="truncate">
+                    Linked:{' '}
+                    <strong className="text-on-surface">
+                      {health.userName || health.userEmail || 'Health Account'}
+                    </strong>
+                    {health.userEmail && health.userName ? ` · ${health.userEmail}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void onDisconnectHealth()}
+                    className="font-semibold text-primary hover:underline shrink-0"
+                  >
+                    Sign out
+                  </button>
+                </div>
               )}
-              <span>
-                {health.syncing
-                  ? 'Syncing Google Health...'
-                  : health.connected
-                    ? 'Re-sync Google Health Now'
-                    : 'Sign in with Google'}
-              </span>
-            </button>
+            </div>
+
+            {exportStatus && (
+              <div className="rounded-xl bg-primary-fixed/40 px-3.5 py-2.5 text-[12px] font-semibold text-on-primary-fixed">
+                {exportStatus}
+              </div>
+            )}
+
+            {/* Google Takeout / Health Connect / Fitbit File Upload */}
+            <div className="pt-3 border-t border-outline-variant/25 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[14px] font-semibold text-on-surface">
+                  Health Connect / Takeout Export
+                </div>
+                <div className="text-[12px] text-on-surface-variant">
+                  Import a real `.json` or `.csv` daily step export
+                </div>
+              </div>
+              <label className="min-h-[40px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-[12px] font-semibold text-primary whitespace-nowrap shrink-0 inline-flex items-center cursor-pointer">
+                <span>Upload File</span>
+                <input
+                  type="file"
+                  accept=".json,.csv,application/json,text/csv"
+                  onChange={handleUploadExportFile}
+                  className="sr-only"
+                />
+              </label>
+            </div>
 
             {/* Android Health Connect QR + Deep Link Handoff */}
             <div className="pt-4 border-t border-outline-variant/25 flex flex-col gap-3">
@@ -573,9 +711,11 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
                       Attested Source
                     </div>
                     <div className="text-[13px] font-semibold text-on-surface mt-1">
-                      {signedAttestation.source === 'google_fit_oauth'
-                        ? 'Google Fit OAuth'
-                        : 'Android Health Connect'}
+                      {signedAttestation.source === 'fitbit_oauth'
+                        ? 'Fitbit OAuth 2.0'
+                        : signedAttestation.source === 'android_health_connect'
+                          ? 'Android Health Connect'
+                          : 'Google Fit OAuth'}
                     </div>
                   </div>
                   <div className="rounded-xl bg-surface-container-low p-3.5">
@@ -638,11 +778,11 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
                   verified_user
                 </span>
                 <div className="text-[14px] font-semibold text-on-surface">
-                  Waiting for Google Health step sync
+                  Waiting for verified step sync
                 </div>
                 <p className="text-[12px] text-on-surface-variant max-w-xs">
-                  Sign in with Google Health or scan the Android Health Connect QR to generate your
-                  signed attestation payload.
+                  Sign in with Google Fit, connect Fitbit, or scan the Android Health Connect QR to
+                  generate your signed attestation payload.
                 </p>
               </div>
             )}
