@@ -48,7 +48,7 @@ function formatGoogleAuthError(error: unknown): Error {
 
   if (code === 'auth/unauthorized-domain') {
     return new Error(
-      `This preview domain (${window.location.hostname}) is not authorized in Firebase Auth. Open the authorized URL or try connecting Fitbit below.`
+      `Domain "${window.location.hostname}" is not authorized in Firebase Auth (${firebaseConfig.projectId}). Add it under Firebase Console → Authentication → Settings → Authorized domains, or open an authorized AI Studio URL.`
     );
   }
   if (code === 'auth/popup-blocked') {
