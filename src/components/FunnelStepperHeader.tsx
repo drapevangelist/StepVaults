@@ -3,12 +3,12 @@ import { FunnelRoute, StellarNetwork } from '../types/stepvault';
 import { StepVaultLogo } from './StepVaultLogo';
 
 interface FunnelStepperHeaderProps {
-  currentRoute: Exclude<FunnelRoute, '/app'>;
+  currentRoute: Exclude<FunnelRoute, '/app' | '/stake'>;
   walletConnected: boolean;
   attestationReady: boolean;
   network: StellarNetwork;
   onSelectNetwork: (network: StellarNetwork) => void;
-  onNavigateFunnel: (route: Exclude<FunnelRoute, '/app'>) => void;
+  onNavigateFunnel: (route: '/' | '/sync' | '/app') => void;
   onResumeDashboard?: () => void;
   canResumeDashboard?: boolean;
 }
@@ -24,7 +24,7 @@ export const FunnelStepperHeader: React.FC<FunnelStepperHeaderProps> = ({
   canResumeDashboard = false,
 }) => {
   const steps: Array<{
-    route: Exclude<FunnelRoute, '/app'>;
+    route: '/' | '/sync' | '/app';
     num: number;
     label: string;
     done: boolean;
@@ -45,9 +45,9 @@ export const FunnelStepperHeader: React.FC<FunnelStepperHeaderProps> = ({
       enabled: walletConnected,
     },
     {
-      route: '/stake',
+      route: '/app',
       num: 3,
-      label: 'Vault',
+      label: 'Home',
       done: false,
       enabled: walletConnected && attestationReady,
     },
@@ -68,7 +68,7 @@ export const FunnelStepperHeader: React.FC<FunnelStepperHeaderProps> = ({
           </span>
         </button>
 
-        {/* Zone 2: Slim 1. Wallet -> 2. Health -> 3. Vault Stepper */}
+        {/* Zone 2: Slim 1. Wallet -> 2. Health -> 3. Home Stepper */}
         <nav
           aria-label="Onboarding steps"
           className="flex items-center gap-2 sm:gap-4 overflow-x-auto no-scrollbar"
@@ -123,7 +123,7 @@ export const FunnelStepperHeader: React.FC<FunnelStepperHeaderProps> = ({
               onClick={onResumeDashboard}
               className="hidden md:inline-flex items-center min-h-[36px] px-2.5 text-[12px] font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
             >
-              Resume vault
+              Open Homescreen
             </button>
           )}
           <div

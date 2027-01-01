@@ -41,7 +41,7 @@ interface FunnelSyncViewProps {
   onDisconnectHealth: () => Promise<void>;
   onImportHealthExport: (result: FitbitStepSyncResult) => void;
   onBackToGate: () => void;
-  onContinueToStake: () => void;
+  onContinueToHome: () => void;
   onResumeActiveVault: () => void;
 }
 
@@ -65,7 +65,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
   onDisconnectHealth,
   onImportHealthExport,
   onBackToGate,
-  onContinueToStake,
+  onContinueToHome,
   onResumeActiveVault,
 }) => {
   const [bindingLoading, setBindingLoading] = useState(false);
@@ -411,14 +411,14 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
       <FunnelStepperHeader
         currentRoute="/sync"
         walletConnected={wallet.connected}
-        attestationReady={Boolean(signedAttestation)}
+        attestationReady={health.connected && !health.error}
         network={wallet.network}
         onSelectNetwork={onSelectNetwork}
         onNavigateFunnel={(route) => {
           if (route === '/') onBackToGate();
-          if (route === '/stake' && signedAttestation) onContinueToStake();
+          if (route === '/app' && health.connected && !health.error) onContinueToHome();
         }}
-        canResumeDashboard={hasActiveVault}
+        canResumeDashboard={hasActiveVault || (wallet.connected && health.connected && !health.error)}
         onResumeDashboard={onResumeActiveVault}
       />
 
@@ -440,12 +440,11 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
               </span>
             </div>
             <h1 className="font-display text-[28px] sm:text-[34px] leading-[1.15] font-bold tracking-[-0.02em] text-on-surface mt-1">
-              Sync &amp; sign your step window
+              Sync &amp; verify your fitness stream
             </h1>
             <p className="text-[14px] sm:text-[15px] text-on-surface-variant mt-1 max-w-2xl">
-              Pair your connected wallet to a short-lived nonce, sign in with Google to authorize
-              Google Fit step telemetry (or connect Fitbit), and preview the signed attestation
-              before staking.
+              Sign in with Google Fit, connect Fitbit, or pair Android Health Connect to unlock your
+              StepVault Homescreen where you can create or join live games.
             </p>
           </div>
           <button
@@ -775,13 +774,30 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={onContinueToStake}
+                  onClick={onContinueToHome}
                   className="w-full min-h-[52px] px-6 py-3.5 rounded-2xl bg-primary text-on-primary text-[15px] font-semibold shadow-sm hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap"
                 >
-                  <span>Continue to Contract Stake</span>
+                  <span>Enter StepVault Homescreen</span>
                   <span className="material-symbols-outlined text-[20px]">arrow_forward</span>
                 </button>
               </>
+            ) : health.connected && !health.error ? (
+              <div className="rounded-xl bg-surface-container-low p-6 text-center flex flex-col items-center gap-4">
+                <span className="material-symbols-outlined text-[32px] text-primary">
+                  check_circle
+                </span>
+                <div className="text-[15px] font-semibold text-on-surface">
+                  Fitness stream connected ({dailySteps.toLocaleString()} steps today)
+                </div>
+                <button
+                  type="button"
+                  onClick={onContinueToHome}
+                  className="w-full min-h-[52px] px-6 py-3.5 rounded-2xl bg-primary text-on-primary text-[15px] font-semibold shadow-sm hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <span>Enter StepVault Homescreen</span>
+                  <span className="material-symbols-outlined text-[20px]">arrow_forward</span>
+                </button>
+              </div>
             ) : (
               <div className="rounded-xl bg-surface-container-low p-6 text-center flex flex-col items-center gap-2">
                 <span className="material-symbols-outlined text-[28px] text-on-surface-variant">
@@ -792,7 +808,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
                 </div>
                 <p className="text-[12px] text-on-surface-variant max-w-xs">
                   Sign in with Google Fit, connect Fitbit, or scan the Android Health Connect QR to
-                  generate your signed attestation payload.
+                  enter the Homescreen and create or join a game.
                 </p>
               </div>
             )}

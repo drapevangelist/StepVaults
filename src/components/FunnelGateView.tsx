@@ -75,9 +75,11 @@ export const FunnelGateView: React.FC<FunnelGateViewProps> = ({
         onNavigateFunnel={(route) => {
           if (route === '/sync' && wallet.connected) {
             onContinueToSync();
+          } else if (route === '/app' && wallet.connected) {
+            onResumeActiveVault();
           }
         }}
-        canResumeDashboard={hasActiveVault || wallet.connected}
+        canResumeDashboard={hasActiveVault}
         onResumeDashboard={onResumeActiveVault}
       />
 
@@ -306,15 +308,15 @@ export const FunnelGateView: React.FC<FunnelGateViewProps> = ({
           </section>
 
           {/* Returning User Escape Hatch */}
-          {(hasActiveVault || wallet.connected) && (
+          {hasActiveVault && (
             <div className="flex items-center justify-between gap-4 text-[13px] text-on-surface-variant px-1">
-              <span>Already have an active walking vault?</span>
+              <span>Already have an active walking game?</span>
               <button
                 type="button"
                 onClick={onResumeActiveVault}
                 className="font-semibold text-primary hover:underline min-h-[40px] flex items-center gap-1 whitespace-nowrap shrink-0"
               >
-                <span>Resume active vault</span>
+                <span>Open Homescreen</span>
                 <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
               </button>
             </div>

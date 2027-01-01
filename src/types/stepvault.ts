@@ -125,6 +125,7 @@ export interface ChallengeParticipant {
   dailyHistory: DayCheckStatus[];
   todaySteps: number;
   stakeAsset?: StakeAsset;
+  txHash?: string;
   isCurrentUser?: boolean;
 }
 
@@ -151,6 +152,11 @@ export interface MilestoneVault {
   graceHoursRemaining?: number;
   minCadenceSpm: number;
   contractAddress: string;
+  escrowAddress?: string;
+  creatorAddress?: string;
+  network?: StellarNetwork;
+  txHash?: string;
+  createdAt?: number;
   visibility: 'friends' | 'public';
   inviteCode: string;
   creatorFeePct: number;

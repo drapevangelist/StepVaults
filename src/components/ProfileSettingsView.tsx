@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { AVATARS } from '../data/initialData';
+import { DEFAULT_USER_AVATAR } from '../data/initialData';
 import { HealthSyncState, WalletState } from '../types/stepvault';
-import { getVeilMainnetConfig, isValidStellarContractOrAccount } from '../lib/veilWallet';
+import { getStellarNetworkParams, isValidStellarContractOrAccount } from '../lib/veilWallet';
 
 interface ProfileSettingsViewProps {
   wallet: WalletState;
@@ -30,7 +30,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   onOpenWalletModal,
   onResetDemo,
 }) => {
-  const mainnetCfg = getVeilMainnetConfig();
+  const netCfg = getStellarNetworkParams(wallet.network);
   const [creatorInput, setCreatorInput] = useState(creatorWalletAddress);
   const [creatorStatus, setCreatorStatus] = useState<{
     kind: 'ok' | 'err';
@@ -65,17 +65,17 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
       <div className="bg-surface-container-lowest rounded-[2rem] p-7 sm:p-8 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-6">
         <div className="flex items-center gap-4">
           <img
-            src={health.userPhotoUrl || AVATARS.elena}
-            alt={health.userName || 'Elena Vance'}
+            src={health.userPhotoUrl || DEFAULT_USER_AVATAR}
+            alt={health.userName || wallet.address || 'Walker'}
             referrerPolicy="no-referrer"
             className="w-16 h-16 rounded-full object-cover ring-2 ring-primary-fixed shrink-0"
           />
           <div>
             <h1 className="font-display text-[24px] font-bold text-on-surface">
-              {health.userName || 'Elena Vance'}
+              {health.userName || (wallet.connected ? wallet.address : 'Connected Walker')}
             </h1>
             <p className="text-[13px] text-on-surface-variant">
-              {health.userEmail || 'Botanical Vitality Athlete'} · {wallet.authMethodLabel}
+              {health.userEmail || 'Verified StepVault Account'} · {wallet.authMethodLabel}
             </p>
             <p className="text-[12px] font-mono-num text-primary mt-1">
               {wallet.fullAddress || 'Connect Veil Passkey or SEP-10 wallet to bind address'}
@@ -130,7 +130,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               Stellar Network &amp; Signer
             </h2>
             <span className="px-3 py-1 rounded-full bg-primary-fixed text-on-primary-fixed-variant text-[11px] font-bold">
-              Mainnet Live
+              {wallet.network === 'Stellar Testnet' ? 'Testnet Live' : 'Mainnet Live'}
             </span>
           </div>
           <p className="text-[13px] text-on-surface-variant">
@@ -139,18 +139,18 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           <div className="bg-surface-container-low rounded-2xl p-3.5 text-[12px] space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant">Network</span>
-              <span className="font-semibold text-on-surface">Stellar Mainnet (Public)</span>
+              <span className="font-semibold text-on-surface">{wallet.network}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant">Soroban RPC</span>
               <span className="font-mono-num text-primary truncate max-w-[210px]">
-                {mainnetCfg.rpcUrl.replace(/^https?:\/\//, '')}
+                {netCfg.rpcUrl.replace(/^https?:\/\//, '')}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant">Veil Factory</span>
               <span className="font-mono-num text-on-surface truncate">
-                {mainnetCfg.factoryAddress.slice(0, 6)}...{mainnetCfg.factoryAddress.slice(-6)}
+                {netCfg.factoryAddress.slice(0, 6)}...{netCfg.factoryAddress.slice(-6)}
               </span>
             </div>
           </div>
@@ -230,7 +230,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               onClick={onResetDemo}
               className="px-4 py-2 rounded-full bg-surface-container-low hover:bg-surface-container text-[13px] font-semibold text-on-surface-variant"
             >
-              Reset Demo State
+              Disconnect &amp; Clear Session
             </button>
           </div>
 

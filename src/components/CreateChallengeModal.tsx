@@ -15,7 +15,7 @@ interface CreateChallengeModalProps {
     durationDays: number;
     dailyStepTarget: number;
     visibility: 'friends' | 'public';
-  }) => void;
+  }) => Promise<void>;
 }
 
 const MIN_DAILY_STEPS = 3000;
@@ -28,18 +28,22 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
   onClose,
   onCreateChallenge,
 }) => {
-  const [title, setTitle] = useState('5-Day Simple Stride Club');
+  const [title, setTitle] = useState('5-Day Stride Challenge');
   const [stakeAsset, setStakeAsset] = useState<StakeAsset>('XLM');
   const [depositUsdc, setDepositUsdc] = useState<number>(5);
   const [depositInputStr, setDepositInputStr] = useState<string>(() =>
     String(usdcToXlm(5, xlmPriceUsd))
   );
   const [durationDays, setDurationDays] = useState<number>(5);
-  const [dailyStepTarget, setDailyStepTarget] = useState<number>(3000);
+  const [dailyStepTarget, setDailyStepTarget] = useState<number>(5000);
   const [visibility, setVisibility] = useState<'friends' | 'public'>('friends');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    setSubmitError(null);
+    setSubmitting(false);
     setDepositInputStr(
       stakeAsset === 'XLM'
         ? String(usdcToXlm(depositUsdc, xlmPriceUsd))
@@ -63,11 +67,13 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
     stakeAsset === 'USDC'
       ? safeDepositUsd <= wallet.usdcBalance
       : xlmEquivalent <= wallet.xlmBalance;
+  const canSign = wallet.connected && wallet.signerType !== 'address';
   const canSubmit =
-    Boolean(title.trim()) && safeDepositUsd >= 1 && hasValidSteps && hasBalance;
+    Boolean(title.trim()) && safeDepositUsd >= 1 && hasValidSteps && hasBalance && canSign && !submitting;
 
   const handleSelectAsset = (nextAsset: StakeAsset) => {
     setStakeAsset(nextAsset);
+    setSubmitError(null);
     setDepositInputStr(
       nextAsset === 'XLM'
         ? String(usdcToXlm(safeDepositUsd, xlmPriceUsd))
@@ -77,6 +83,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
 
   const handlePresetUsd = (amtUsd: number) => {
     setDepositUsdc(amtUsd);
+    setSubmitError(null);
     setDepositInputStr(
       stakeAsset === 'XLM' ? String(usdcToXlm(amtUsd, xlmPriceUsd)) : String(amtUsd)
     );
@@ -84,6 +91,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
 
   const handleDepositInputChange = (rawStr: string) => {
     setDepositInputStr(rawStr);
+    setSubmitError(null);
     const rawVal = Number(rawStr);
     if (!rawStr.trim() || Number.isNaN(rawVal) || rawVal < 0) {
       setDepositUsdc(0);
@@ -96,18 +104,28 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
-    onCreateChallenge({
-      title: title.trim(),
-      depositUsdc: safeDepositUsd,
-      stakeAsset,
-      durationDays: safeDuration,
-      dailyStepTarget: Math.round(dailyStepTarget),
-      visibility,
-    });
-    onClose();
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await onCreateChallenge({
+        title: title.trim(),
+        depositUsdc: safeDepositUsd,
+        stakeAsset,
+        durationDays: safeDuration,
+        dailyStepTarget: Math.round(dailyStepTarget),
+        visibility,
+      });
+      onClose();
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Unable to launch challenge. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -127,25 +145,25 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
               id="create-challenge-title"
               className="font-display text-[20px] font-semibold text-on-surface"
             >
-              Create Walking Challenge
+              Create Live Walking Game
             </h2>
             <p className="text-[13px] text-on-surface-variant mt-0.5">
-              Stake with USDC or native XLM (USD equivalent). Minimum 3,000 steps/day for a simple
-              stride.
+              Sign and stake with USDC or native XLM on {wallet.network}. Minimum 3,000 steps/day.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={submitting}
             aria-label="Close modal"
-            className="w-9 h-9 rounded-full bg-surface-container-low hover:bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0"
+            className="w-9 h-9 rounded-full bg-surface-container-low hover:bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0 disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-[13px] font-semibold text-on-surface">Challenge Name</label>
+          <label className="text-[13px] font-semibold text-on-surface">Game Name</label>
           <input
             type="text"
             value={title}
@@ -241,7 +259,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
               className="w-full px-4 py-2.5 rounded-2xl bg-surface-container-low font-mono-num text-[15px] font-semibold text-on-surface focus:outline-2 focus:outline-primary"
             />
             <div className="text-[11px] text-on-surface-variant tabular-nums">
-              Split evenly into {durationDays} daily slices
+              Split evenly into {safeDuration} daily slices
             </div>
             <div className="flex items-center gap-1.5">
               {[5, 7, 14].map((d) => (
@@ -262,7 +280,6 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
           </div>
         </div>
 
-        {/* Daily Step Goal (3,000 minimum simple stride) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="flex flex-col gap-1.5">
             <label className="text-[13px] font-semibold text-on-surface">
@@ -309,22 +326,21 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
               className="w-full px-4 py-2.5 rounded-2xl bg-surface-container-low text-[14px] text-on-surface focus:outline-2 focus:outline-primary"
             >
               <option value="friends">Friends &amp; Invite Link</option>
-              <option value="public">Open — Meet New Walkers</option>
+              <option value="public">Open — Public Pool</option>
             </select>
             <span className="text-[11px] text-on-surface-variant">
-              Invite friends or match with community walkers.
+              Invite friends with your code or match openly.
             </span>
           </div>
         </div>
 
-        {/* Live Daily Split & 10%/90% Preview */}
         <div className="bg-primary-fixed/35 rounded-2xl p-4 space-y-1.5 text-[13px] text-on-primary-fixed tabular-nums">
           <div className="flex items-center justify-between font-semibold">
             <span>Each Day Value</span>
             <span>
               {stakeAsset === 'XLM'
                 ? `${dailySliceXlm.toFixed(2)} XLM (~$${dailySliceUsd.toFixed(2)}) / day`
-                : `$${dailySliceUsd.toFixed(2)} / day (${durationDays} days)`}
+                : `$${dailySliceUsd.toFixed(2)} / day (${safeDuration} days)`}
             </span>
           </div>
           <div className="text-[12px] text-on-primary-fixed-variant leading-relaxed">
@@ -334,7 +350,7 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
                 ? `${usdcToXlm(oneMissRefundUsd, xlmPriceUsd).toFixed(2)} XLM ($${oneMissRefundUsd.toFixed(2)})`
                 : `$${oneMissRefundUsd.toFixed(2)}`}
             </strong>{' '}
-            returns on completing the remaining {Math.max(0, durationDays - 1)} days, while{' '}
+            returns on completing the remaining {Math.max(0, safeDuration - 1)} days, while{' '}
             <strong>
               {stakeAsset === 'XLM'
                 ? `${dailySliceXlm.toFixed(2)} XLM ($${dailySliceUsd.toFixed(2)})`
@@ -342,13 +358,25 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
             </strong>{' '}
             forfeits (<strong>${oneMissWinnerPoolUsd.toFixed(2)}</strong> 90% winners ·{' '}
             <strong>${oneMissCreatorUsd.toFixed(2)}</strong> 10% creator dev fee). Includes an extra{' '}
-            <strong>24h sync window</strong> after Day {durationDays} ends before payouts settle.
+            <strong>24h sync window</strong> after Day {safeDuration} ends.
           </div>
         </div>
 
-        {!hasBalance && (
+        {!canSign && (
           <div className="text-[12px] font-medium text-error">
-            Insufficient {stakeAsset} balance for this deposit. Switch asset or lower the deposit.
+            Connect via Veil App, Freighter, or Passkey (watch-only addresses cannot sign live stakes).
+          </div>
+        )}
+
+        {canSign && !hasBalance && (
+          <div className="text-[12px] font-medium text-error">
+            Insufficient {stakeAsset} balance ({stakeAsset === 'XLM' ? `${wallet.xlmBalance.toFixed(2)} XLM` : `${wallet.usdcBalance.toFixed(2)} USDC`}) in your connected wallet. Fund your wallet on {wallet.network} or switch asset.
+          </div>
+        )}
+
+        {submitError && (
+          <div className="rounded-xl bg-error-container text-on-error-container px-3.5 py-2.5 text-[12px]">
+            {submitError}
           </div>
         )}
 
@@ -363,7 +391,8 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-full bg-surface-container-low hover:bg-surface-container text-[14px] font-semibold text-on-surface"
+              disabled={submitting}
+              className="px-5 py-2.5 rounded-full bg-surface-container-low hover:bg-surface-container text-[14px] font-semibold text-on-surface disabled:opacity-50"
             >
               Cancel
             </button>
@@ -372,9 +401,11 @@ export const CreateChallengeModal: React.FC<CreateChallengeModalProps> = ({
               disabled={!canSubmit}
               className="px-5 py-2.5 rounded-full bg-primary text-on-primary text-[14px] font-semibold shadow-sm hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
             >
-              {stakeAsset === 'XLM'
-                ? `Launch & Stake ${xlmEquivalent.toFixed(2)} XLM`
-                : `Launch & Stake $${safeDepositUsd.toFixed(2)}`}
+              {submitting
+                ? 'Signing & Launching...'
+                : stakeAsset === 'XLM'
+                  ? `Sign & Launch (${xlmEquivalent.toFixed(2)} XLM)`
+                  : `Sign & Launch ($${safeDepositUsd.toFixed(2)})`}
             </button>
           </div>
         </div>

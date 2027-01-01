@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { HealthSyncState, NavView, NotificationItem, WalletState } from '../types/stepvault';
-import { AVATARS } from '../data/initialData';
+import { DEFAULT_USER_AVATAR } from '../data/initialData';
 import { StepVaultLogo } from './StepVaultLogo';
 
 interface HeaderProps {
@@ -168,42 +168,48 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </div>
                 <div className="divide-y divide-outline-variant/25 max-h-80 overflow-y-auto">
-                  {notifications.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectNotification(n.id);
-                        setNotifOpen(false);
-                      }}
-                      className={`w-full text-left px-4 py-3 hover:bg-surface-container-low transition-colors flex items-start gap-3 ${
-                        !n.read ? 'bg-primary-fixed/15' : ''
-                      }`}
-                    >
-                      <div className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center shrink-0 mt-0.5 text-primary">
-                        <span className="material-symbols-outlined text-[18px]">
-                          {n.kind === 'attestation'
-                            ? 'verified'
-                            : n.kind === 'yield'
-                              ? 'payments'
-                              : 'flag'}
-                        </span>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-on-surface truncate">
-                            {n.title}
-                          </span>
-                          <span className="text-[11px] text-on-surface-variant shrink-0">
-                            {n.timestamp}
+                  {notifications.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-[13px] text-on-surface-variant">
+                      No activity alerts yet.
+                    </div>
+                  ) : (
+                    notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectNotification(n.id);
+                          setNotifOpen(false);
+                        }}
+                        className={`w-full text-left px-4 py-3 hover:bg-surface-container-low transition-colors flex items-start gap-3 ${
+                          !n.read ? 'bg-primary-fixed/15' : ''
+                        }`}
+                      >
+                        <div className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center shrink-0 mt-0.5 text-primary">
+                          <span className="material-symbols-outlined text-[18px]">
+                            {n.kind === 'attestation'
+                              ? 'verified'
+                              : n.kind === 'yield'
+                                ? 'payments'
+                                : 'flag'}
                           </span>
                         </div>
-                        <p className="text-[12px] text-on-surface-variant mt-0.5 leading-snug">
-                          {n.detail}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-semibold text-on-surface truncate">
+                              {n.title}
+                            </span>
+                            <span className="text-[11px] text-on-surface-variant shrink-0">
+                              {n.timestamp}
+                            </span>
+                          </div>
+                          <p className="text-[12px] text-on-surface-variant mt-0.5 leading-snug">
+                            {n.detail}
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -218,7 +224,7 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <img
               alt={health.userName || 'Athlete profile'}
-              src={health.userPhotoUrl || AVATARS.elena}
+              src={health.userPhotoUrl || DEFAULT_USER_AVATAR}
               referrerPolicy="no-referrer"
               className={`w-8 h-8 rounded-full object-cover transition-all ${
                 activeView === 'profile-settings'

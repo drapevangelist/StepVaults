@@ -9,8 +9,6 @@ import { useInvisibleWallet } from 'invisible-wallet-sdk';
 import {
   ActivitySession,
   CadenceDay,
-  ChallengeParticipant,
-  DayCheckStatus,
   FunnelRoute,
   HealthSyncState,
   LeaderboardEntry,
@@ -28,15 +26,14 @@ import {
   WalletState,
 } from './types/stepvault';
 import {
-  AVATARS,
   DEFAULT_CREATOR_WALLET,
+  DEFAULT_USER_AVATAR,
   INITIAL_HEALTH_STATE,
-  INITIAL_LEADERBOARD,
   INITIAL_NOTIFICATIONS,
   INITIAL_SESSIONS,
   INITIAL_VAULTS,
   INITIAL_WALLET_STATE,
-  INITIAL_WEEKLY_CADENCE,
+  createEmptyWeeklyCadence,
 } from './data/initialData';
 import {
   disconnectFitbitSession,
@@ -69,6 +66,16 @@ import {
   savePersistedWalletSession,
   verifyContractExists,
 } from './lib/veilWallet';
+import { executeLiveStakeTransfer } from './lib/stellarEscrow';
+import {
+  claimVaultYieldOnServer,
+  createLiveVault,
+  fetchLiveVaults,
+  finalizeVaultGraceOnServer,
+  joinLiveVault,
+  lookupVaultByInvite,
+  syncParticipantStepsOnServer,
+} from './lib/vaultsApi';
 import { calculateVaultSettlement } from './lib/vaultSettlement';
 import {
   DEFAULT_XLM_USD_PRICE,
@@ -80,7 +87,6 @@ import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { FunnelGateView } from './components/FunnelGateView';
 import { FunnelSyncView } from './components/FunnelSyncView';
-import { FunnelStakeView } from './components/FunnelStakeView';
 import { WalletHealthModal } from './components/WalletHealthModal';
 import { DashboardView } from './components/DashboardView';
 import { MilestoneVaultsView } from './components/MilestoneVaultsView';
@@ -91,13 +97,15 @@ import { LegalInfoModal } from './components/LegalInfoModal';
 import { VaultDetailModal } from './components/VaultDetailModal';
 import { CreateChallengeModal } from './components/CreateChallengeModal';
 
-function generateProofHash(): string {
-  const hex = '0123456789abcdef';
-  let prefix = '0x';
-  let suffix = '';
-  for (let i = 0; i < 8; i++) prefix += hex[Math.floor(Math.random() * 16)];
-  for (let i = 0; i < 4; i++) suffix += hex[Math.floor(Math.random() * 16)];
-  return `${prefix}...${suffix}`;
+function buildDeterministicProofId(dateLabel: string, steps: number, addr: string): string {
+  const input = `${dateLabel}|${steps}|${addr}`;
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h1 ^= input.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  const hex = (h1 >>> 0).toString(16).padStart(8, '0');
+  return `sv-${dateLabel.toLowerCase().replace(/[^a-z0-9]/g, '')}-${hex}`;
 }
 
 function formatWebAuthnOrVeilError(err: unknown): string {
@@ -144,6 +152,13 @@ function parseMobileHandoffFromLocation(): { nonce: string; wallet: string } | n
   return null;
 }
 
+function parseInviteFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('invite')?.trim();
+  return code ? code.toUpperCase() : null;
+}
+
 export default function App() {
   const initialPersistedWallet = useMemo(
     () => (typeof window !== 'undefined' ? getPersistedWalletSession() : null),
@@ -154,10 +169,17 @@ export default function App() {
     []
   );
   const mobileHandoffParams = useMemo(() => parseMobileHandoffFromLocation(), []);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() =>
+    parseInviteFromLocation()
+  );
 
   const [funnelRoute, setFunnelRoute] = useState<FunnelRoute>(() => {
     if (mobileHandoffParams) return '/sync';
     const pathRoute = parseFunnelRouteFromLocation();
+    if (initialPersistedWallet && initialPersistedHealth?.connected) {
+      return '/app';
+    }
+    if (pathRoute === '/stake') return '/app';
     if (pathRoute !== '/') return pathRoute;
     return initialPersistedWallet?.hasActiveVault ? '/app' : '/';
   });
@@ -224,6 +246,7 @@ export default function App() {
             ? `Fitbit ID ${initialPersistedHealth.fitbitUserId}`
             : null,
           userPhotoUrl: initialPersistedHealth.userPhotoUrl,
+          activeSource: 'fitbit',
           syncedDaysCount: initialPersistedHealth.weeklyCadence?.length ?? 7,
         }
       : INITIAL_HEALTH_STATE
@@ -231,21 +254,96 @@ export default function App() {
   const [dailySteps, setDailySteps] = useState<number>(() =>
     initialPersistedHealth?.connected && typeof initialPersistedHealth.todaySteps === 'number'
       ? initialPersistedHealth.todaySteps
-      : 8420
+      : 0
   );
   const [dailyStepGoal, setDailyStepGoal] = useState<number>(10000);
-  const [streakDays] = useState<number>(14);
   const [vaults, setVaults] = useState<MilestoneVault[]>(INITIAL_VAULTS);
   const [weeklyCadence, setWeeklyCadence] = useState<CadenceDay[]>(() =>
     initialPersistedHealth?.connected &&
     initialPersistedHealth.weeklyCadence &&
     initialPersistedHealth.weeklyCadence.length > 0
       ? initialPersistedHealth.weeklyCadence
-      : INITIAL_WEEKLY_CADENCE
+      : createEmptyWeeklyCadence()
   );
   const [sessions, setSessions] = useState<ActivitySession[]>(INITIAL_SESSIONS);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(INITIAL_LEADERBOARD);
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+
+  const streakDays = useMemo(() => {
+    let count = 0;
+    for (let i = weeklyCadence.length - 1; i >= 0; i--) {
+      if (weeklyCadence[i].steps > 0) count++;
+      else break;
+    }
+    return count;
+  }, [weeklyCadence]);
+
+  const leaderboard = useMemo<LeaderboardEntry[]>(() => {
+    const map = new Map<string, LeaderboardEntry>();
+    const total7d = weeklyCadence.reduce((sum, b) => sum + b.steps, 0);
+    const activeCadenceDays = weeklyCadence.filter((b) => b.steps > 0);
+    const avgCadence =
+      activeCadenceDays.length > 0
+        ? Math.round(
+            activeCadenceDays.reduce((sum, b) => sum + b.cadenceSpm, 0) / activeCadenceDays.length
+          )
+        : 0;
+
+    for (const v of vaults) {
+      const settlement = calculateVaultSettlement(v);
+      for (const b of settlement.participantBreakdowns) {
+        const p = b.participant;
+        const key = p.stellarAddress || p.id;
+        const existing = map.get(key);
+        const daysChecked = b.daysCompleted + b.daysMissed;
+        const consistency =
+          daysChecked > 0 ? Number(((b.daysCompleted / daysChecked) * 100).toFixed(1)) : 100;
+        const pSteps = p.isCurrentUser ? Math.max(total7d, p.todaySteps) : p.todaySteps;
+        if (existing) {
+          existing.weeklySteps = Math.max(existing.weeklySteps, pSteps);
+          existing.earnedUsdc = Number((existing.earnedUsdc + b.winnerBonusUsdc).toFixed(2));
+        } else {
+          map.set(key, {
+            rank: 0,
+            id: p.id,
+            name: p.name,
+            avatarUrl: p.avatarUrl || DEFAULT_USER_AVATAR,
+            stellarAddress: p.stellarAddress,
+            pool: 'Verified Mainnet Pool',
+            weeklySteps: pSteps,
+            avgCadenceSpm: p.isCurrentUser ? avgCadence : 112,
+            cadenceConsistencyPct: consistency,
+            streakDays: b.daysCompleted,
+            earnedUsdc: b.winnerBonusUsdc,
+            isCurrentUser: p.isCurrentUser,
+          });
+        }
+      }
+    }
+
+    if (wallet.connected && total7d > 0 && !map.has(wallet.address)) {
+      map.set(wallet.address, {
+        rank: 0,
+        id: `user-${wallet.address}`,
+        name: health.userName || wallet.address,
+        avatarUrl: health.userPhotoUrl || DEFAULT_USER_AVATAR,
+        stellarAddress: wallet.address,
+        pool: 'Verified Mainnet Pool',
+        weeklySteps: total7d,
+        avgCadenceSpm: avgCadence,
+        cadenceConsistencyPct:
+          weeklyCadence.length > 0
+            ? Number(((activeCadenceDays.length / weeklyCadence.length) * 100).toFixed(1))
+            : 0,
+        streakDays,
+        earnedUsdc: 0,
+        isCurrentUser: true,
+      });
+    }
+
+    return Array.from(map.values())
+      .sort((a, b) => b.weeklySteps - a.weeklySteps)
+      .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+  }, [vaults, weeklyCadence, wallet.connected, wallet.address, health.userName, health.userPhotoUrl, streakDays]);
 
   const inspectedVault = useMemo(
     () => vaults.find((v) => v.id === inspectedVaultId) ?? null,
@@ -266,19 +364,68 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // URL Guard: /sync requires connected wallet, /stake requires connected wallet + signed attestation
+  // Hydrate live walking challenges from backend persistence
+  useEffect(() => {
+    let active = true;
+    void fetchLiveVaults().then((liveList) => {
+      if (!active) return;
+      const myShort = wallet.connected ? wallet.address : '';
+      const mapped = liveList.map((v) => ({
+        ...v,
+        roster: v.roster.map((p) => ({
+          ...p,
+          isCurrentUser:
+            Boolean(myShort) &&
+            (p.stellarAddress === myShort ||
+              (p as { fullAddress?: string }).fullAddress === wallet.fullAddress),
+        })),
+      }));
+      setVaults(mapped);
+      if (mapped.some((v) => v.roster.some((p) => p.isCurrentUser))) {
+        setHasActiveVault(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [wallet.connected, wallet.address, wallet.fullAddress]);
+
+  // URL Guard + Automatic Homescreen Entry once BOTH Wallet & Fitness are connected
   useEffect(() => {
     if (mobileHandoffParams) return;
-    if (funnelRoute === '/sync' && !wallet.connected) {
-      navigateFunnel('/', true);
-    } else if (funnelRoute === '/stake') {
+    if (funnelRoute === '/stake') {
       if (!wallet.connected) {
         navigateFunnel('/', true);
-      } else if (!signedAttestation) {
+      } else if (!health.connected || health.error) {
         navigateFunnel('/sync', true);
+      } else {
+        setActiveView('dashboard');
+        navigateFunnel('/app', true);
       }
+      return;
     }
-  }, [funnelRoute, wallet.connected, signedAttestation, mobileHandoffParams]);
+    if (funnelRoute === '/sync' && !wallet.connected) {
+      navigateFunnel('/', true);
+      return;
+    }
+    if (
+      (funnelRoute === '/' || funnelRoute === '/sync') &&
+      wallet.connected &&
+      health.connected &&
+      !health.syncing &&
+      !health.error
+    ) {
+      setActiveView('dashboard');
+      navigateFunnel('/app', true);
+    }
+  }, [
+    funnelRoute,
+    wallet.connected,
+    health.connected,
+    health.syncing,
+    health.error,
+    mobileHandoffParams,
+  ]);
 
   const userDisconnectedRef = useRef<boolean>(false);
   const veilNetworkConfig = useMemo(() => getVeilMainnetConfig(), []);
@@ -342,7 +489,7 @@ export default function App() {
     }
   }, [initialPersistedWallet]);
 
-  // Keep current user's name, avatar, and Stellar address synced across active vaults and leaderboard
+  // Keep current user's name, avatar, and Stellar address synced across active vaults
   useEffect(() => {
     const resolvedName = health.userName?.trim() || null;
     const resolvedPhoto = health.userPhotoUrl || null;
@@ -365,19 +512,6 @@ export default function App() {
             : p
         ),
       }))
-    );
-
-    setLeaderboard((prev) =>
-      prev.map((entry) =>
-        entry.isCurrentUser
-          ? {
-              ...entry,
-              name: resolvedName ?? entry.name,
-              avatarUrl: resolvedPhoto ?? entry.avatarUrl,
-              stellarAddress: resolvedAddress ?? entry.stellarAddress,
-            }
-          : entry
-      )
     );
   }, [wallet.connected, wallet.address, health.userName, health.userPhotoUrl]);
 
@@ -1150,39 +1284,44 @@ export default function App() {
       setWeeklyCadence(buckets);
       setDailySteps(todayStepsVal);
       const total7d = buckets.reduce((sum, b) => sum + b.steps, 0);
-      const latestBucket = buckets[buckets.length - 1];
+      const sourceKind = meta?.activeSource ?? health.activeSource ?? 'google_fit';
+      const sourceLabel =
+        sourceKind === 'fitbit'
+          ? 'Fitbit Daily Sync'
+          : sourceKind === 'export'
+            ? 'Health Connect Sync'
+            : 'Google Fit Daily Sync';
 
-      // Automatically log/refresh today's health telemetry session without manual entry
-      if (todayStepsVal > 0) {
-        const autoSessionId = `sess-health-${latestBucket?.date ?? 'today'}`;
-        const distanceKm = latestBucket?.distanceKm ?? Number((todayStepsVal * 0.00076).toFixed(1));
-        const cadenceSpm = latestBucket?.cadenceSpm || 114;
-        const durationMin = Math.max(10, Math.round(todayStepsVal / Math.max(85, cadenceSpm)));
-        const sessionTitle =
-          (meta?.activeSource ?? health.activeSource) === 'fitbit'
-            ? 'Fitbit Daily Stride'
-            : 'Google Fit Daily Stride';
-        setSessions((prev) => {
-          const existing = prev.find((s) => s.id === autoSessionId);
-          const autoSession: ActivitySession = {
-            id: autoSessionId,
-            dateLabel: latestBucket?.date ?? 'Today',
-            timeLabel: 'Auto-synced',
-            title: sessionTitle,
+      // Build activity sessions strictly from real synced days with movement (> 0 steps)
+      const derivedSessions: ActivitySession[] = buckets
+        .filter((b) => b.steps > 0)
+        .slice()
+        .reverse()
+        .map((b, idx) => {
+          const cadenceSpm = b.cadenceSpm || 108;
+          const durationMin = Math.max(5, Math.round(b.steps / Math.max(85, cadenceSpm)));
+          return {
+            id: `sess-${b.date}-${idx}`,
+            dateLabel: b.date,
+            timeLabel: idx === 0 ? 'Today synced' : b.day,
+            title: sourceLabel,
             type: cadenceSpm >= 135 ? 'Run' : 'Walk',
-            steps: todayStepsVal,
-            distanceKm,
+            steps: b.steps,
+            distanceKm: b.distanceKm || Number((b.steps * 0.00076).toFixed(1)),
             durationMin,
             avgCadenceSpm: cadenceSpm,
-            attestationHash: existing?.attestationHash ?? generateProofHash(),
+            attestationHash: buildDeterministicProofId(
+              b.date,
+              b.steps,
+              wallet.fullAddress || wallet.address
+            ),
             verified: true,
             timeframeBucket: '7D',
           };
-          return [autoSession, ...prev.filter((s) => s.id !== autoSessionId)];
         });
-      }
+      setSessions(derivedSessions);
 
-      // Automatically attest today's steps to active & 24h-grace vaults
+      // Update live steps in active & 24h-grace vaults and sync with backend persistence
       setVaults((prev) =>
         prev.map((v) => {
           if (v.status !== 'active' && v.status !== 'grace_sync') return v;
@@ -1212,18 +1351,12 @@ export default function App() {
         })
       );
 
-      setLeaderboard((prev) =>
-        prev.map((entry) =>
-          entry.isCurrentUser
-            ? {
-                ...entry,
-                name: userName || entry.name,
-                avatarUrl: userPhotoUrl || entry.avatarUrl,
-                weeklySteps: total7d,
-              }
-            : entry
-        )
-      );
+      if (wallet.connected && wallet.fullAddress) {
+        void syncParticipantStepsOnServer({
+          walletAddress: wallet.fullAddress,
+          todaySteps: todayStepsVal,
+        });
+      }
     }
   };
 
@@ -1495,11 +1628,48 @@ export default function App() {
     setActiveView('milestone-vaults');
   };
 
-  const handleStakeInVault = (
+  const handleStakeInVault = async (
     vaultId: string,
     amountUsdc: number,
     asset: StakeAsset = 'USDC'
   ) => {
+    const targetVault = vaults.find((v) => v.id === vaultId);
+    if (!targetVault) {
+      throw new Error('Selected challenge could not be found.');
+    }
+
+    const escrowAddr = targetVault.escrowAddress || creatorWalletAddress;
+    const execResult = await executeLiveStakeTransfer({
+      wallet,
+      escrowAddress: escrowAddr,
+      stakeAsset: asset,
+      depositUsdc: amountUsdc,
+      xlmPriceUsd,
+      referenceCode: targetVault.inviteCode,
+      onPasskeySign: handleVeilVerifySignature,
+    });
+
+    const updatedServerVault = await joinLiveVault({
+      vaultId: targetVault.id,
+      inviteCode: targetVault.inviteCode,
+      walletAddress: wallet.fullAddress,
+      displayName: health.userName || wallet.address,
+      avatarUrl: health.userPhotoUrl || DEFAULT_USER_AVATAR,
+      stakeAsset: asset,
+      txHash: execResult.txHash,
+      todaySteps: dailySteps,
+    });
+
+    const normalizedVault: MilestoneVault = {
+      ...updatedServerVault,
+      roster: updatedServerVault.roster.map((p) => ({
+        ...p,
+        isCurrentUser:
+          p.stellarAddress === wallet.address ||
+          (p as { fullAddress?: string }).fullAddress === wallet.fullAddress,
+      })),
+    };
+
     const xlmAmount = usdcToXlm(amountUsdc, xlmPriceUsd);
     const nextUsdcBalance =
       asset === 'USDC'
@@ -1512,14 +1682,8 @@ export default function App() {
 
     setWallet((prev) => ({
       ...prev,
-      usdcBalance:
-        asset === 'USDC'
-          ? Math.max(0, Number((prev.usdcBalance - amountUsdc).toFixed(2)))
-          : prev.usdcBalance,
-      xlmBalance:
-        asset === 'XLM'
-          ? Math.max(0, Number((prev.xlmBalance - xlmAmount).toFixed(2)))
-          : prev.xlmBalance,
+      usdcBalance: nextUsdcBalance,
+      xlmBalance: nextXlmBalance,
     }));
     setHasActiveVault(true);
     const existingSnapshot = getPersistedWalletSession();
@@ -1531,55 +1695,28 @@ export default function App() {
         hasActiveVault: true,
       });
     }
-    setVaults((prev) =>
-      prev.map((v) => {
-        if (v.id !== vaultId) return v;
-        const alreadyInRoster = v.roster.some((p) => p.isCurrentUser);
-        const currentUserParticipant: ChallengeParticipant = {
-          id: 'p-elena',
-          name: health.userName || 'Elena Vance',
-          avatarUrl: health.userPhotoUrl || AVATARS.elena,
-          stellarAddress: wallet.address !== 'Not connected' ? wallet.address : 'GD7K...4X9P',
-          relationship: 'You',
-          dailyHistory: Array(v.durationDays)
-            .fill('pending')
-            .map((_, idx) => (idx === 0 && dailySteps >= v.dailyStepTarget ? 'completed' : 'pending')),
-          todaySteps: dailySteps,
-          stakeAsset: asset,
-          isCurrentUser: true,
-        };
-        const nextRoster = alreadyInRoster ? v.roster : [currentUserParticipant, ...v.roster];
-        const nextVault: MilestoneVault = {
-          ...v,
-          status: 'active',
-          stakeAsset: asset,
-          stakedUsdc: v.depositUsdc,
-          poolTotalUsdc: v.poolTotalUsdc + v.depositUsdc,
-          participants: nextRoster.length,
-          currentSteps: Math.min(v.targetSteps, dailySteps),
-          roster: nextRoster,
-        };
-        const settlement = calculateVaultSettlement(nextVault);
-        return {
-          ...nextVault,
-          earnedUsdc: settlement.currentUserBreakdown?.winnerBonusUsdc ?? 0,
-        };
-      })
-    );
-    const targetVault = vaults.find((v) => v.id === vaultId);
-    const dailyUsd = amountUsdc / Math.max(1, targetVault?.durationDays ?? 5);
+
+    setVaults((prev) => {
+      const exists = prev.some((v) => v.id === normalizedVault.id);
+      return exists
+        ? prev.map((v) => (v.id === normalizedVault.id ? normalizedVault : v))
+        : [normalizedVault, ...prev];
+    });
+    void syncMainnetBalances(wallet.fullAddress, wallet.network);
+
+    const dailyUsd = amountUsdc / Math.max(1, normalizedVault.durationDays);
     setNotifications((prev) => [
       {
         id: `notif-${Date.now()}`,
         title:
           asset === 'XLM'
-            ? `Deposited ${xlmAmount.toFixed(2)} XLM (~$${amountUsdc.toFixed(2)})`
-            : `Deposited $${amountUsdc.toFixed(2)} USDC`,
-        detail: `Joined ${targetVault?.title ?? 'Walking Challenge'} (${
+            ? `Staked ${xlmAmount.toFixed(2)} XLM (~$${amountUsdc.toFixed(2)})`
+            : `Staked $${amountUsdc.toFixed(2)} USDC`,
+        detail: `Joined ${normalizedVault.title} (${
           asset === 'XLM'
             ? `${usdcToXlm(dailyUsd, xlmPriceUsd).toFixed(2)} XLM/day`
             : `$${dailyUsd.toFixed(2)}/day`
-        }) on ${wallet.network}.`,
+        }) · Tx ${execResult.txHash.slice(0, 10)}...`,
         timestamp: 'Just now',
         read: false,
         kind: 'vault',
@@ -1606,8 +1743,8 @@ export default function App() {
 
     setWallet((prev) => ({
       ...prev,
-      usdcBalance: !isXlm ? Number((prev.usdcBalance + payoutUsd).toFixed(2)) : prev.usdcBalance,
-      xlmBalance: isXlm ? Number((prev.xlmBalance + payoutXlm).toFixed(2)) : prev.xlmBalance,
+      usdcBalance: nextUsdcBalance,
+      xlmBalance: nextXlmBalance,
     }));
     const existingSnapshot = getPersistedWalletSession();
     if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
@@ -1620,6 +1757,7 @@ export default function App() {
     setVaults((prev) =>
       prev.map((v) => (v.id === vaultId ? { ...v, yieldClaimed: true } : v))
     );
+    void claimVaultYieldOnServer(vaultId);
     setNotifications((prev) => [
       {
         id: `notif-${Date.now()}`,
@@ -1635,86 +1773,7 @@ export default function App() {
     ]);
   };
 
-  const handleToggleParticipantDay = (
-    vaultId: string,
-    participantId: string,
-    dayIndex: number,
-    nextStatus: DayCheckStatus
-  ) => {
-    setVaults((prev) =>
-      prev.map((v) => {
-        if (v.id !== vaultId) return v;
-        const nextRoster = v.roster.map((p) => {
-          if (p.id !== participantId) return p;
-          const nextHistory = p.dailyHistory.map((status, idx) =>
-            idx === dayIndex ? nextStatus : status
-          );
-          return { ...p, dailyHistory: nextHistory };
-        });
-        const updatedVault: MilestoneVault = { ...v, roster: nextRoster };
-        const settlement = calculateVaultSettlement(updatedVault);
-        const me = settlement.currentUserBreakdown;
-        return {
-          ...updatedVault,
-          earnedUsdc: me ? me.winnerBonusUsdc : updatedVault.earnedUsdc,
-          currentSteps: me
-            ? Math.min(updatedVault.targetSteps, me.daysCompleted * updatedVault.dailyStepTarget)
-            : updatedVault.currentSteps,
-        };
-      })
-    );
-  };
-
-  const handleAddFriendToVault = (
-    vaultId: string,
-    name: string,
-    relationship: 'Friend' | 'Acquaintance' | 'New Match'
-  ) => {
-    const cleanName = name.trim();
-    if (!cleanName) return;
-    const avatarPool = [AVATARS.sora, AVATARS.marcus, AVATARS.devon, AVATARS.elena];
-    const avatarUrl = avatarPool[Math.floor(Math.random() * avatarPool.length)];
-    const randomSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
-
-    setVaults((prev) =>
-      prev.map((v) => {
-        if (v.id !== vaultId) return v;
-        const newParticipant: ChallengeParticipant = {
-          id: `p-${Date.now()}-${randomSuffix}`,
-          name: cleanName,
-          avatarUrl,
-          stellarAddress: `G${randomSuffix}...9K2M`,
-          relationship,
-          dailyHistory: Array(v.durationDays)
-            .fill('pending')
-            .map((_, idx) => (idx < Math.max(0, v.currentDay - 1) ? 'completed' : 'pending')),
-          todaySteps: 0,
-        };
-        const nextRoster = [...v.roster, newParticipant];
-        return {
-          ...v,
-          roster: nextRoster,
-          participants: nextRoster.length,
-          poolTotalUsdc: Number((v.poolTotalUsdc + v.depositUsdc).toFixed(2)),
-        };
-      })
-    );
-
-    const target = vaults.find((v) => v.id === vaultId);
-    setNotifications((prev) => [
-      {
-        id: `notif-${Date.now()}`,
-        title: `${cleanName} Joined Pool`,
-        detail: `${cleanName} (${relationship}) added to ${target?.title ?? 'walking challenge'}.`,
-        timestamp: 'Just now',
-        read: false,
-        kind: 'vault',
-      },
-      ...prev,
-    ]);
-  };
-
-  const handleCreateChallenge = (payload: {
+  const handleCreateChallenge = async (payload: {
     title: string;
     depositUsdc: number;
     stakeAsset: StakeAsset;
@@ -1725,76 +1784,42 @@ export default function App() {
     const safeDailySteps = Math.max(3000, payload.dailyStepTarget);
     const dailySliceUsd = payload.depositUsdc / Math.max(1, payload.durationDays);
     const xlmDeposit = usdcToXlm(payload.depositUsdc, xlmPriceUsd);
-    const inviteCode = `STEP-${payload.durationDays}D-${Math.random()
-      .toString(36)
-      .substring(2, 6)
-      .toUpperCase()}`;
 
-    const myEntry: ChallengeParticipant = {
-      id: 'p-elena',
-      name: health.userName || 'Elena Vance',
-      avatarUrl: health.userPhotoUrl || AVATARS.elena,
-      stellarAddress: wallet.address !== 'Not connected' ? wallet.address : 'GD7K...4X9P',
-      relationship: 'You',
-      dailyHistory: Array(payload.durationDays).fill('pending'),
-      todaySteps: dailySteps,
+    const execResult = await executeLiveStakeTransfer({
+      wallet,
+      escrowAddress: creatorWalletAddress,
       stakeAsset: payload.stakeAsset,
-      isCurrentUser: true,
-    };
+      depositUsdc: payload.depositUsdc,
+      xlmPriceUsd,
+      referenceCode: `NEW-${payload.durationDays}D`,
+      onPasskeySign: handleVeilVerifySignature,
+    });
 
-    const initialRoster: ChallengeParticipant[] =
-      payload.visibility === 'public'
-        ? [
-            myEntry,
-            {
-              id: `p-match-${Date.now()}`,
-              name: 'Sora Takahashi',
-              avatarUrl: AVATARS.sora,
-              stellarAddress: 'GDM2...5P1V',
-              relationship: 'New Match',
-              dailyHistory: Array(payload.durationDays).fill('pending'),
-              todaySteps: 9150,
-              stakeAsset: payload.stakeAsset,
-            },
-          ]
-        : [myEntry];
-
-    const newVault: MilestoneVault = {
-      id: `vault-${Date.now()}`,
+    const created = await createLiveVault({
       title: payload.title,
-      subtitle:
-        payload.stakeAsset === 'XLM'
-          ? `${xlmDeposit.toFixed(2)} XLM (~$${payload.depositUsdc.toFixed(2)} USDC) across ${
-              payload.durationDays
-            } days at ${safeDailySteps.toLocaleString()} steps/day. 90% of missed days go to winners, 10% to creator dev.`
-          : `$${payload.depositUsdc.toFixed(2)} USDC ($${dailySliceUsd.toFixed(2)}/day) across ${
-              payload.durationDays
-            } days at ${safeDailySteps.toLocaleString()} steps/day. 90% of missed days go to winners, 10% to creator dev.`,
-      status: 'active',
+      depositUsdc: payload.depositUsdc,
       stakeAsset: payload.stakeAsset,
       durationDays: payload.durationDays,
-      currentDay: 1,
       dailyStepTarget: safeDailySteps,
-      depositUsdc: payload.depositUsdc,
-      targetSteps: payload.durationDays * safeDailySteps,
-      currentSteps: Math.min(payload.durationDays * safeDailySteps, dailySteps),
-      stakedUsdc: payload.depositUsdc,
-      minStakeUsdc: payload.depositUsdc,
-      maxStakeUsdc: payload.depositUsdc,
-      poolTotalUsdc: payload.depositUsdc * initialRoster.length,
-      participants: initialRoster.length,
-      estimatedYieldPct: 18.0,
-      earnedUsdc: 0,
-      daysRemaining: payload.durationDays,
-      minCadenceSpm: 85,
-      contractAddress: `CC${Math.random().toString(36).substring(2, 4).toUpperCase()}...${Math.floor(
-        1000 + Math.random() * 8999
-      )}`,
       visibility: payload.visibility,
-      inviteCode,
-      creatorFeePct: 10,
-      winnerPoolPct: 90,
-      roster: initialRoster,
+      creatorWalletAddress: wallet.fullAddress,
+      creatorName: health.userName || wallet.address,
+      creatorAvatarUrl: health.userPhotoUrl || DEFAULT_USER_AVATAR,
+      network: wallet.network,
+      escrowAddress: creatorWalletAddress,
+      txHash: execResult.txHash,
+      todaySteps: dailySteps,
+      xlmPriceUsd,
+    });
+
+    const normalizedVault: MilestoneVault = {
+      ...created,
+      roster: created.roster.map((p) => ({
+        ...p,
+        isCurrentUser:
+          p.stellarAddress === wallet.address ||
+          (p as { fullAddress?: string }).fullAddress === wallet.fullAddress,
+      })),
     };
 
     const nextUsdcBalance =
@@ -1808,37 +1833,35 @@ export default function App() {
 
     setWallet((prev) => ({
       ...prev,
-      usdcBalance:
-        payload.stakeAsset === 'USDC'
-          ? Math.max(0, Number((prev.usdcBalance - payload.depositUsdc).toFixed(2)))
-          : prev.usdcBalance,
-      xlmBalance:
-        payload.stakeAsset === 'XLM'
-          ? Math.max(0, Number((prev.xlmBalance - xlmDeposit).toFixed(2)))
-          : prev.xlmBalance,
+      usdcBalance: nextUsdcBalance,
+      xlmBalance: nextXlmBalance,
     }));
+    setHasActiveVault(true);
     const existingSnapshot = getPersistedWalletSession();
     if (existingSnapshot && existingSnapshot.fullAddress === wallet.fullAddress) {
       savePersistedWalletSession({
         ...existingSnapshot,
         usdcBalance: nextUsdcBalance,
         xlmBalance: nextXlmBalance,
+        hasActiveVault: true,
       });
     }
-    setVaults((prev) => [newVault, ...prev]);
-    setInspectedVaultId(newVault.id);
+    setVaults((prev) => [normalizedVault, ...prev]);
+    setInspectedVaultId(normalizedVault.id);
+    void syncMainnetBalances(wallet.fullAddress, wallet.network);
+
     setNotifications((prev) => [
       {
         id: `notif-${Date.now()}`,
-        title: `Created ${payload.title}`,
+        title: `Created ${normalizedVault.title}`,
         detail:
           payload.stakeAsset === 'XLM'
-            ? `Deposited ${xlmDeposit.toFixed(2)} XLM (~$${payload.depositUsdc.toFixed(
+            ? `Staked ${xlmDeposit.toFixed(2)} XLM (~$${payload.depositUsdc.toFixed(
                 2
-              )} USDC). Share code ${inviteCode} to invite friends.`
-            : `Deposited $${payload.depositUsdc.toFixed(2)} USDC ($${dailySliceUsd.toFixed(
+              )} USDC). Invite code: ${normalizedVault.inviteCode}`
+            : `Staked $${payload.depositUsdc.toFixed(2)} USDC ($${dailySliceUsd.toFixed(
                 2
-              )}/day). Share code ${inviteCode} to invite friends.`,
+              )}/day). Invite code: ${normalizedVault.inviteCode}`,
         timestamp: 'Just now',
         read: false,
         kind: 'vault',
@@ -1847,31 +1870,17 @@ export default function App() {
     ]);
   };
 
-  const handleInviteAthleteFromLeaderboard = (athlete: LeaderboardEntry): string => {
-    const targetVault =
-      vaults.find(
-        (v) =>
-          v.status === 'active' &&
-          !v.roster.some((p) => p.name.toLowerCase() === athlete.name.toLowerCase())
-      ) ?? vaults.find((v) => v.status === 'active');
-
-    if (!targetVault) {
-      return `Create or join a challenge first to invite ${athlete.name}.`;
+  const handleJoinByInviteCode = async (rawCode: string) => {
+    const cleanCode = rawCode.trim().toUpperCase();
+    if (!cleanCode) return;
+    const localMatch = vaults.find((v) => v.inviteCode.toUpperCase() === cleanCode);
+    const matched = localMatch ?? (await lookupVaultByInvite(cleanCode));
+    if (!matched) {
+      throw new Error(`No live game found with invite code "${cleanCode}".`);
     }
-
-    const alreadyIn = targetVault.roster.some(
-      (p) => p.name.toLowerCase() === athlete.name.toLowerCase()
-    );
-    if (alreadyIn) {
-      return `${athlete.name} is already walking in ${targetVault.title}.`;
-    }
-
-    handleAddFriendToVault(
-      targetVault.id,
-      athlete.name,
-      targetVault.visibility === 'friends' ? 'Acquaintance' : 'New Match'
-    );
-    return `Added ${athlete.name} to ${targetVault.title}!`;
+    setVaults((prev) => (prev.some((v) => v.id === matched.id) ? prev : [matched, ...prev]));
+    setPendingInviteCode(null);
+    setInspectedVaultId(matched.id);
   };
 
   const handleFinalizeGraceWindow = (vaultId: string) => {
@@ -1889,6 +1898,7 @@ export default function App() {
           : v
       )
     );
+    void finalizeVaultGraceOnServer(vaultId);
     const settlement = calculateVaultSettlement(target);
     const meUsd = settlement.currentUserBreakdown?.totalPayoutUsdc ?? target.stakedUsdc;
     setNotifications((prev) => [
@@ -1906,7 +1916,7 @@ export default function App() {
     ]);
   };
 
-  const handleResetDemo = () => {
+  const handleResetSession = () => {
     handleDisconnectWallet();
     void handleDisconnectHealth();
     setCreatorWalletAddress(DEFAULT_CREATOR_WALLET);
@@ -1920,13 +1930,11 @@ export default function App() {
       configured: prev.configured,
       redirectUri: prev.redirectUri,
     }));
-    setDailySteps(8420);
+    setDailySteps(0);
     setDailyStepGoal(10000);
-    setVaults(INITIAL_VAULTS);
-    setWeeklyCadence(INITIAL_WEEKLY_CADENCE);
-    setSessions(INITIAL_SESSIONS);
-    setLeaderboard(INITIAL_LEADERBOARD);
-    setNotifications(INITIAL_NOTIFICATIONS);
+    setWeeklyCadence(createEmptyWeeklyCadence());
+    setSessions([]);
+    setNotifications([]);
     setActiveView('dashboard');
     setWalletModalOpen(false);
     navigateFunnel('/');
@@ -1950,7 +1958,7 @@ export default function App() {
         onDisconnectWallet={handleDisconnectWallet}
         onContinueToSync={() => navigateFunnel('/sync')}
         onResumeActiveVault={() => {
-          setActiveView('milestone-vaults');
+          setActiveView('dashboard');
           navigateFunnel('/app');
         }}
       />
@@ -1988,42 +1996,12 @@ export default function App() {
         onDisconnectHealth={handleDisconnectHealth}
         onImportHealthExport={handleImportHealthExport}
         onBackToGate={() => navigateFunnel('/')}
-        onContinueToStake={() => navigateFunnel('/stake')}
-        onResumeActiveVault={() => {
-          setActiveView('milestone-vaults');
+        onContinueToHome={() => {
+          setActiveView('dashboard');
           navigateFunnel('/app');
         }}
-      />
-    );
-  }
-
-  if (funnelRoute === '/stake' && signedAttestation) {
-    return (
-      <FunnelStakeView
-        wallet={wallet}
-        vaults={vaults}
-        signedAttestation={signedAttestation}
-        xlmPriceUsd={xlmPriceUsd}
-        creatorWalletAddress={creatorWalletAddress}
-        hasActiveVault={hasActiveVault}
-        onSelectNetwork={handleSelectNetwork}
-        onBackToGate={() => navigateFunnel('/')}
-        onBackToSync={() => navigateFunnel('/sync')}
-        onVeilVerifySignature={handleVeilVerifySignature}
-        onStakeSuccess={(vaultId, amountUsdc, asset) => {
-          handleStakeInVault(vaultId, amountUsdc, asset);
-          setHasActiveVault(true);
-          const existingSnapshot = getPersistedWalletSession();
-          if (existingSnapshot) {
-            savePersistedWalletSession({
-              ...existingSnapshot,
-              hasActiveVault: true,
-            });
-          }
-        }}
-        onEnterDashboard={(vaultId) => {
-          setActiveView('milestone-vaults');
-          if (vaultId) setInspectedVaultId(vaultId);
+        onResumeActiveVault={() => {
+          setActiveView('dashboard');
           navigateFunnel('/app');
         }}
       />
@@ -2078,11 +2056,13 @@ export default function App() {
             sessions={sessions}
             wallet={wallet}
             health={health}
+            pendingInviteCode={pendingInviteCode}
             onNavigate={setActiveView}
             onInspectVault={(vault) => setInspectedVaultId(vault.id)}
             onOpenWalletModal={() => setWalletModalOpen(true)}
             onSyncHealthNow={handleSyncHealthNow}
             onOpenCreateChallenge={() => setCreateChallengeOpen(true)}
+            onJoinByInviteCode={handleJoinByInviteCode}
           />
         )}
 
@@ -2097,13 +2077,14 @@ export default function App() {
             onInspectVault={(vault) => setInspectedVaultId(vault.id)}
             onOpenCreateChallenge={() => setCreateChallengeOpen(true)}
             onOpenWalletModal={() => setWalletModalOpen(true)}
+            onJoinByInviteCode={handleJoinByInviteCode}
           />
         )}
 
         {activeView === 'leaderboard' && (
           <LeaderboardView
             entries={leaderboard}
-            onInviteAthlete={handleInviteAthleteFromLeaderboard}
+            onOpenCreateChallenge={() => setCreateChallengeOpen(true)}
           />
         )}
 
@@ -2134,7 +2115,7 @@ export default function App() {
               setHealth((prev) => ({ ...prev, autoAttestEnabled: !prev.autoAttestEnabled }))
             }
             onOpenWalletModal={() => setWalletModalOpen(true)}
-            onResetDemo={handleResetDemo}
+            onResetDemo={handleResetSession}
           />
         )}
       </main>
@@ -2176,9 +2157,8 @@ export default function App() {
         vault={inspectedVault}
         xlmPriceUsd={xlmPriceUsd}
         creatorWalletAddress={creatorWalletAddress}
+        currentUserAddress={wallet.fullAddress || wallet.address}
         onClose={() => setInspectedVaultId(null)}
-        onToggleParticipantDay={handleToggleParticipantDay}
-        onAddFriendToVault={handleAddFriendToVault}
         onJoinOrStake={(vault, asset) => handleStakeInVault(vault.id, vault.depositUsdc, asset)}
         onClaimYield={handleClaimVaultYield}
         onFinalizeGraceWindow={handleFinalizeGraceWindow}

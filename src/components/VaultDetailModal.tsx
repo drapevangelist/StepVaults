@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { DayCheckStatus, MilestoneVault, StakeAsset } from '../types/stepvault';
+import { MilestoneVault, StakeAsset } from '../types/stepvault';
+import { DEFAULT_USER_AVATAR } from '../data/initialData';
 import { calculateVaultSettlement } from '../lib/vaultSettlement';
-import { formatShortStellarAddress } from '../lib/veilWallet';
+import { formatShortStellarAddress, getStellarExplorerTxUrl } from '../lib/veilWallet';
 import { usdcToXlm } from '../lib/stellarPricing';
 import { SafeVaultGraphic } from './SafeVaultGraphic';
 
@@ -9,19 +10,9 @@ interface VaultDetailModalProps {
   vault: MilestoneVault | null;
   xlmPriceUsd: number;
   creatorWalletAddress: string;
+  currentUserAddress: string;
   onClose: () => void;
-  onToggleParticipantDay: (
-    vaultId: string,
-    participantId: string,
-    dayIndex: number,
-    nextStatus: DayCheckStatus
-  ) => void;
-  onAddFriendToVault: (
-    vaultId: string,
-    name: string,
-    relationship: 'Friend' | 'Acquaintance' | 'New Match'
-  ) => void;
-  onJoinOrStake: (vault: MilestoneVault, asset: StakeAsset) => void;
+  onJoinOrStake: (vault: MilestoneVault, asset: StakeAsset) => Promise<void>;
   onClaimYield: (vaultId: string) => void;
   onFinalizeGraceWindow?: (vaultId: string) => void;
 }
@@ -30,22 +21,21 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
   vault,
   xlmPriceUsd,
   creatorWalletAddress,
+  currentUserAddress,
   onClose,
-  onToggleParticipantDay,
-  onAddFriendToVault,
   onJoinOrStake,
   onClaimYield,
   onFinalizeGraceWindow,
 }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [friendName, setFriendName] = useState('');
-  const [friendRelation, setFriendRelation] = useState<'Friend' | 'Acquaintance' | 'New Match'>(
-    'Friend'
-  );
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
+  const [joiningAsset, setJoiningAsset] = useState<StakeAsset | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedParticipantId(null);
+    setJoiningAsset(null);
+    setJoinError(null);
   }, [vault?.id]);
 
   if (!vault) return null;
@@ -58,6 +48,13 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
     null;
   const previewParticipant = previewBreakdown?.participant ?? null;
   const inviteLink = `${window.location.origin}/?invite=${vault.inviteCode}`;
+  const isUserInVault = vault.roster.some(
+    (p) =>
+      p.isCurrentUser ||
+      (currentUserAddress &&
+        (p.stellarAddress === formatShortStellarAddress(currentUserAddress) ||
+          p.stellarAddress === currentUserAddress))
+  );
 
   const handleCopyInvite = () => {
     navigator.clipboard?.writeText(inviteLink).catch(() => {});
@@ -65,17 +62,16 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
     setTimeout(() => setCopiedInvite(false), 1800);
   };
 
-  const handleInviteSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!friendName.trim()) return;
-    onAddFriendToVault(vault.id, friendName.trim(), friendRelation);
-    setFriendName('');
-  };
-
-  const cycleStatus = (current: DayCheckStatus): DayCheckStatus => {
-    if (current === 'completed') return 'missed';
-    if (current === 'missed') return 'pending';
-    return 'completed';
+  const handleJoin = async (asset: StakeAsset) => {
+    setJoiningAsset(asset);
+    setJoinError(null);
+    try {
+      await onJoinOrStake(vault, asset);
+      setJoiningAsset(null);
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : 'Unable to join challenge.');
+      setJoiningAsset(null);
+    }
   };
 
   return (
@@ -97,6 +93,22 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                   ? `${usdcToXlm(settlement.depositPerPlayerUsdc, xlmPriceUsd).toFixed(2)} XLM (~$${settlement.depositPerPlayerUsdc.toFixed(2)}) ÷ ${settlement.durationDays} Days = ${usdcToXlm(settlement.dailySliceUsdc, xlmPriceUsd).toFixed(2)} XLM / day`
                   : `$${settlement.depositPerPlayerUsdc.toFixed(2)} Deposit ÷ ${settlement.durationDays} Days = $${settlement.dailySliceUsdc.toFixed(2)} / day`}
               </span>
+              {vault.txHash && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={getStellarExplorerTxUrl(
+                      vault.network ?? 'Stellar Mainnet',
+                      vault.txHash
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline"
+                  >
+                    Tx {vault.txHash.slice(0, 8)}...
+                  </a>
+                </>
+              )}
             </div>
             <h2
               id="vault-detail-title"
@@ -116,7 +128,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
           </button>
         </div>
 
-        {/* Economics Strip: Daily Slice + 90% Winners + 10% Creator */}
+        {/* Economics Strip */}
         <div className="px-6 sm:px-8 py-5 bg-surface-container-low grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
           <div className="bg-surface-container-lowest rounded-2xl p-4">
             <div className="text-[11px] font-bold text-on-surface-variant">Daily Stake Slice</div>
@@ -172,7 +184,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
           </div>
         </div>
 
-        {/* 24-Hour Final Fitbit Sync Grace Window Banner */}
+        {/* 24-Hour Post-Game Sync Window Banner */}
         <div
           className={`px-6 sm:px-8 py-3 flex items-center justify-between gap-3 text-[12px] ${
             vault.status === 'grace_sync'
@@ -183,26 +195,20 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[17px] shrink-0">schedule</span>
             <span>
-              {vault.status === 'grace_sync'
-                ? `24-Hour Post-Game Sync Window (${vault.graceHoursRemaining ?? 24}h left): Waiting for all players' final Fitbit steps to sync before finalizing payouts.`
-                : '24-Hour Final Sync Buffer: Every challenge includes an extra 24 hours after the last day ends so everyone’s final Fitbit steps sync completely before payment.'}
+              24-Hour Final Sync Buffer: Every game includes 24 hours after the last day ends so
+              all players’ live Google Fit / Fitbit steps sync completely before payout settlement.
             </span>
           </div>
         </div>
 
-        {/* Interactive Hero 2D Bank Safe Showcase + Roster Breakdown */}
+        {/* Interactive Hero 2D Bank Safe Showcase + Live Player Roster */}
         <div className="px-6 sm:px-8 py-6 flex flex-col gap-6 max-h-[450px] overflow-y-auto">
-          {/* Hero 2D Bank Safe Panel */}
           <div className="bg-surface-container-low rounded-[1.5rem] p-5 sm:p-6 flex flex-col md:flex-row items-center gap-6">
             <SafeVaultGraphic
               vault={vault}
               participant={previewParticipant}
               size="hero"
-              interactive={Boolean(previewParticipant)}
-              onDayClick={(dayIdx, nextStatus) => {
-                if (!previewParticipant) return;
-                onToggleParticipantDay(vault.id, previewParticipant.id, dayIdx, nextStatus);
-              }}
+              interactive={false}
               className="shrink-0"
             />
 
@@ -210,7 +216,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
               <div className="flex items-start justify-between gap-2 flex-wrap">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
-                    2D Vault Lock Progression
+                    Live Vault Lock Progression
                   </span>
                   <h3 className="font-display text-[18px] font-semibold text-on-surface mt-0.5">
                     {previewParticipant
@@ -235,17 +241,13 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
               </div>
 
               <p className="text-[13px] leading-[19px] text-on-surface-variant">
-                Every day you hit{' '}
+                Every day a player’s verified step count reaches{' '}
                 <strong className="text-on-surface">
                   {vault.dailyStepTarget.toLocaleString()} steps
                 </strong>
-                , one bolt and tumbler ring snaps into{' '}
-                <strong className="text-on-surface">brushed silver</strong>. Finish all{' '}
-                {settlement.durationDays} days with zero misses to turn the entire bank safe{' '}
-                <strong className="text-amber-700">shining gold</strong>.
+                , one bolt locks silver automatically from live health sync telemetry.
               </p>
 
-              {/* Player Safe Switcher */}
               {vault.roster.length > 0 && (
                 <div className="flex flex-col gap-1.5 pt-1">
                   <span className="text-[11px] font-bold text-on-surface-variant">
@@ -268,12 +270,14 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                           }`}
                         >
                           <img
-                            src={b.participant.avatarUrl}
+                            src={b.participant.avatarUrl || DEFAULT_USER_AVATAR}
                             alt=""
                             referrerPolicy="no-referrer"
                             className="w-4 h-4 rounded-full object-cover"
                           />
-                          <span>{b.participant.isCurrentUser ? 'You' : b.participant.name.split(' ')[0]}</span>
+                          <span>
+                            {b.participant.isCurrentUser ? 'You' : b.participant.name.split(' ')[0]}
+                          </span>
                           <span className="font-mono-num text-[10px] opacity-85">
                             {isGold ? '★' : `${b.daysCompleted}/${settlement.durationDays}`}
                           </span>
@@ -289,11 +293,11 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-[16px] font-semibold text-on-surface">
-                Players &amp; Daily Accountability ({vault.roster.length})
+                Players ({vault.roster.length})
               </h3>
               <p className="text-[12px] text-on-surface-variant">
-                Click any player or day pill below to inspect their 2D safe and watch the 90% /
-                10% payout recalculate live.
+                Share the invite code below so friends can connect their own wallet &amp; health
+                stream to join.
               </p>
             </div>
             <button
@@ -321,7 +325,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={item.participant.avatarUrl}
+                      src={item.participant.avatarUrl || DEFAULT_USER_AVATAR}
                       alt={item.participant.name}
                       referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-full object-cover shrink-0"
@@ -329,52 +333,37 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                     <div className="min-w-0">
                       <div className="text-[14px] font-semibold text-on-surface truncate">
                         {item.participant.name}
-                        <span className="ml-2 text-[12px] font-normal text-on-surface-variant">
-                          · {item.participant.relationship}
+                        <span className="ml-2 text-[12px] font-normal text-on-surface-variant font-mono-num">
+                          · {item.participant.stellarAddress}
                         </span>
                       </div>
                       <div className="text-[12px] text-on-surface-variant tabular-nums">
-                        {item.daysCompleted}/{settlement.durationDays} silver ·{' '}
-                        {item.daysMissed} missed
+                        {item.participant.todaySteps.toLocaleString()} steps today ·{' '}
+                        {item.daysCompleted}/{settlement.durationDays} verified · {item.daysMissed}{' '}
+                        missed
                       </div>
                     </div>
                   </div>
 
-                  {/* Day Check-in Cells */}
+                  {/* Read-Only Live Synced Day Status Indicators */}
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {item.participant.dailyHistory.map((status, idx) => (
-                      <button
+                      <span
                         key={idx}
-                        type="button"
-                        title={`Day ${idx + 1}: ${status} (click to toggle)`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedParticipantId(item.participant.id);
-                          onToggleParticipantDay(
-                            vault.id,
-                            item.participant.id,
-                            idx,
-                            cycleStatus(status)
-                          );
-                        }}
-                        className={`w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center transition-colors ${
+                        title={`Day ${idx + 1}: ${status}`}
+                        className={`w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center ${
                           status === 'completed'
                             ? 'bg-primary-container text-on-primary'
                             : status === 'missed'
                               ? 'bg-error-container text-on-error-container'
-                              : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container'
+                              : 'bg-surface-container-low text-on-surface-variant'
                         }`}
                       >
-                        {status === 'completed'
-                          ? '✓'
-                          : status === 'missed'
-                            ? '✕'
-                            : idx + 1}
-                      </button>
+                        {status === 'completed' ? '✓' : status === 'missed' ? '✕' : idx + 1}
+                      </span>
                     ))}
                   </div>
 
-                  {/* Payout Readout */}
                   <div className="text-left md:text-right shrink-0 tabular-nums">
                     <div className="text-[14px] font-semibold text-on-surface">
                       Payout:{' '}
@@ -384,9 +373,7 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
                     </div>
                     <div
                       className={`text-[12px] ${
-                        item.daysMissed === 0
-                          ? 'text-primary font-semibold'
-                          : 'text-secondary'
+                        item.daysMissed === 0 ? 'text-primary font-semibold' : 'text-secondary'
                       }`}
                     >
                       {item.daysMissed === 0
@@ -401,44 +388,18 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
             })}
           </div>
 
-          {/* Quick Add Friend / New Walker */}
-          <form
-            onSubmit={handleInviteSubmit}
-            className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-          >
-            <input
-              type="text"
-              value={friendName}
-              onChange={(e) => setFriendName(e.target.value)}
-              placeholder="Add friend or acquaintance name..."
-              className="flex-1 px-4 py-2 rounded-full bg-surface-container-low text-[13px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-2 focus:outline-primary"
-            />
-            <select
-              value={friendRelation}
-              onChange={(e) =>
-                setFriendRelation(e.target.value as 'Friend' | 'Acquaintance' | 'New Match')
-              }
-              className="px-4 py-2 rounded-full bg-surface-container-low text-[13px] font-medium text-on-surface focus:outline-2 focus:outline-primary"
-            >
-              <option value="Friend">Friend</option>
-              <option value="Acquaintance">Acquaintance</option>
-              <option value="New Match">New Match</option>
-            </select>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-full bg-surface-container-high hover:bg-surface-container text-[13px] font-semibold text-primary whitespace-nowrap"
-            >
-              + Add to Pool
-            </button>
-          </form>
+          {joinError && (
+            <div className="rounded-xl bg-error-container text-on-error-container px-4 py-2.5 text-[12px]">
+              {joinError}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
         <div className="px-6 sm:px-8 py-5 bg-surface-container-low flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="text-[12px] text-on-surface-variant">
             Every missed day routes <strong className="text-on-surface">10%</strong> to the
-            creator wallet and <strong className="text-on-surface">90%</strong> to finishers who
-            complete all {settlement.durationDays} days.
+            creator wallet and <strong className="text-on-surface">90%</strong> to finishers.
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -448,47 +409,41 @@ export const VaultDetailModal: React.FC<VaultDetailModalProps> = ({
             >
               Close
             </button>
-            {vault.status === 'available' && (
+            {!isUserInVault && (vault.status === 'available' || vault.status === 'active') && (
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onJoinOrStake(vault, 'XLM');
-                  }}
-                  className="px-4 py-2 rounded-full bg-primary-fixed hover:bg-primary-fixed-dim text-on-primary-fixed text-[13px] font-semibold whitespace-nowrap"
+                  disabled={joiningAsset !== null}
+                  onClick={() => void handleJoin('XLM')}
+                  className="px-4 py-2 rounded-full bg-primary-fixed hover:bg-primary-fixed-dim text-on-primary-fixed text-[13px] font-semibold whitespace-nowrap disabled:opacity-50"
                 >
-                  Join {usdcToXlm(vault.depositUsdc, xlmPriceUsd).toFixed(2)} XLM
+                  {joiningAsset === 'XLM'
+                    ? 'Signing...'
+                    : `Join ${usdcToXlm(vault.depositUsdc, xlmPriceUsd).toFixed(2)} XLM`}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onJoinOrStake(vault, 'USDC');
-                  }}
-                  className="px-4 py-2 rounded-full bg-primary text-on-primary text-[13px] font-semibold whitespace-nowrap"
+                  disabled={joiningAsset !== null}
+                  onClick={() => void handleJoin('USDC')}
+                  className="px-4 py-2 rounded-full bg-primary text-on-primary text-[13px] font-semibold whitespace-nowrap disabled:opacity-50"
                 >
-                  Join ${vault.depositUsdc} USDC
+                  {joiningAsset === 'USDC' ? 'Signing...' : `Join $${vault.depositUsdc} USDC`}
                 </button>
               </>
             )}
             {vault.status === 'grace_sync' && onFinalizeGraceWindow && (
               <button
                 type="button"
-                onClick={() => {
-                  onFinalizeGraceWindow(vault.id);
-                }}
+                onClick={() => onFinalizeGraceWindow(vault.id)}
                 className="px-4 py-2 rounded-full bg-tertiary text-on-tertiary text-[13px] font-semibold whitespace-nowrap"
               >
                 Complete 24h Sync &amp; Unlock Payout
               </button>
             )}
-            {vault.status === 'completed' && !vault.yieldClaimed && (
+            {vault.status === 'completed' && !vault.yieldClaimed && isUserInVault && (
               <button
                 type="button"
-                onClick={() => {
-                  onClaimYield(vault.id);
-                }}
+                onClick={() => onClaimYield(vault.id)}
                 className="px-5 py-2 rounded-full bg-secondary-container text-on-secondary text-[13px] font-semibold whitespace-nowrap"
               >
                 {vault.stakeAsset === 'XLM'

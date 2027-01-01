@@ -133,7 +133,9 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
             {totalSteps.toLocaleString()}
           </div>
           <div className="text-[13px] text-primary mt-1">
-            Across {visibleSessions.length} verified sessions
+            {visibleSessions.length > 0
+              ? `Across ${visibleSessions.length} synced days`
+              : 'Waiting for first synced day'}
           </div>
         </div>
 
@@ -152,7 +154,9 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
           <div className="font-display text-[28px] font-bold text-on-surface tabular-nums mt-1">
             {avgCadence} spm
           </div>
-          <div className="text-[13px] text-primary mt-1">Anti-spoof threshold passed</div>
+          <div className="text-[13px] text-primary mt-1">
+            {avgCadence > 0 ? 'Human cadence verified' : 'No stride cadence logged yet'}
+          </div>
         </div>
       </div>
 
@@ -168,7 +172,13 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
             </p>
           </div>
           <span className="text-[12px] font-semibold text-primary">
-            100% Oracle Attested
+            {health.connected
+              ? health.activeSource === 'google_fit'
+                ? 'Live Google Fit Telemetry'
+                : health.activeSource === 'fitbit'
+                  ? 'Live Fitbit Telemetry'
+                  : 'Verified Activity Telemetry'
+              : 'Health Sync Pending'}
           </span>
         </div>
 
@@ -187,7 +197,8 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
 
           <div className="h-full flex items-end justify-between gap-3 sm:gap-5">
             {weeklyCadence.map((day) => {
-              const barPct = Math.max(10, Math.round((day.steps / maxChartSteps) * 100));
+              const barPct =
+                day.steps > 0 ? Math.max(8, Math.round((day.steps / maxChartSteps) * 100)) : 2;
               const metGoal = day.steps >= dailyStepGoal;
               return (
                 <div key={day.day} className="flex-1 h-full flex flex-col items-center justify-end gap-2">
@@ -197,7 +208,11 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
                   <div className="w-full max-w-[44px] h-full flex items-end">
                     <div
                       className={`w-full rounded-t-xl transition-all duration-300 ${
-                        metGoal ? 'bg-secondary-container' : 'bg-primary-container'
+                        day.steps === 0
+                          ? 'bg-surface-container-high'
+                          : metGoal
+                            ? 'bg-secondary-container'
+                            : 'bg-primary-container'
                       }`}
                       style={{ height: `${barPct}%` }}
                     />
@@ -229,18 +244,22 @@ export const ActivityInsightsView: React.FC<ActivityInsightsViewProps> = ({
         {visibleSessions.length === 0 ? (
           <div className="p-10 text-center flex flex-col items-center gap-2">
             <p className="text-[14px] text-on-surface-variant">
-              No sessions recorded for this filter combination.
+              {sessions.length === 0
+                ? 'No synced step days found yet. Connect or refresh Google Fit / Fitbit to load your activity.'
+                : 'No sessions recorded for this filter combination.'}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setTimeframe('Season');
-                setTypeFilter('All');
-              }}
-              className="text-[13px] font-semibold text-primary hover:underline"
-            >
-              Show all season sessions
-            </button>
+            {sessions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTimeframe('Season');
+                  setTypeFilter('All');
+                }}
+                className="text-[13px] font-semibold text-primary hover:underline"
+              >
+                Show all season sessions
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">

@@ -1086,6 +1086,384 @@ async function createServer() {
     }
   });
 
+  // 7. Live Walking Challenge Persistence Store (No Demo/Mock Seed Data)
+  const DATA_DIR = path.resolve(__dirname, 'data');
+  const VAULTS_STORE_FILE = path.join(DATA_DIR, 'stepvault-store.json');
+
+  interface StoredParticipant {
+    id: string;
+    name: string;
+    avatarUrl: string;
+    stellarAddress: string;
+    fullAddress?: string;
+    relationship: 'You' | 'Friend' | 'Acquaintance' | 'New Match';
+    dailyHistory: Array<'completed' | 'missed' | 'pending'>;
+    todaySteps: number;
+    stakeAsset?: 'USDC' | 'XLM';
+    txHash?: string;
+    isCurrentUser?: boolean;
+  }
+
+  interface StoredVault {
+    id: string;
+    title: string;
+    subtitle: string;
+    status: 'active' | 'available' | 'grace_sync' | 'completed';
+    stakeAsset: 'USDC' | 'XLM';
+    durationDays: number;
+    currentDay: number;
+    dailyStepTarget: number;
+    depositUsdc: number;
+    targetSteps: number;
+    currentSteps: number;
+    stakedUsdc: number;
+    minStakeUsdc: number;
+    maxStakeUsdc: number;
+    poolTotalUsdc: number;
+    participants: number;
+    estimatedYieldPct: number;
+    earnedUsdc: number;
+    daysRemaining: number;
+    graceHoursRemaining?: number;
+    minCadenceSpm: number;
+    contractAddress: string;
+    escrowAddress?: string;
+    creatorAddress?: string;
+    network?: StellarNetwork;
+    txHash?: string;
+    createdAt?: number;
+    visibility: 'friends' | 'public';
+    inviteCode: string;
+    creatorFeePct: number;
+    winnerPoolPct: number;
+    roster: StoredParticipant[];
+    yieldClaimed?: boolean;
+  }
+
+  const readVaultStore = (): StoredVault[] => {
+    try {
+      if (!fs.existsSync(VAULTS_STORE_FILE)) return [];
+      const raw = fs.readFileSync(VAULTS_STORE_FILE, 'utf8');
+      if (!raw.trim()) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as StoredVault[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeVaultStore = (vaultsList: StoredVault[]): void => {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(VAULTS_STORE_FILE, JSON.stringify(vaultsList, null, 2), 'utf8');
+  };
+
+  const shortAddr = (addr: string) =>
+    addr.length >= 10 ? `${addr.slice(0, 4)}...${addr.slice(-4)}` : addr;
+
+  app.get('/api/vaults', (req: Request, res: Response) => {
+    const invite = typeof req.query.invite === 'string' ? req.query.invite.trim().toUpperCase() : '';
+    const all = readVaultStore();
+    if (invite) {
+      const matched = all.find((v) => v.inviteCode.toUpperCase() === invite) ?? null;
+      res.json({ vaults: all, matched });
+      return;
+    }
+    res.json({ vaults: all });
+  });
+
+  app.post('/api/vaults', (req: Request, res: Response) => {
+    const {
+      title,
+      depositUsdc,
+      stakeAsset,
+      durationDays,
+      dailyStepTarget,
+      visibility,
+      creatorWalletAddress,
+      creatorName,
+      creatorAvatarUrl,
+      network,
+      escrowAddress,
+      txHash,
+      todaySteps,
+      xlmPriceUsd,
+    } = req.body ?? {};
+
+    if (typeof title !== 'string' || !title.trim()) {
+      res.status(400).json({ error: 'Challenge title is required.' });
+      return;
+    }
+    if (!isValidStellarAddress(creatorWalletAddress)) {
+      res.status(400).json({ error: 'Valid Stellar C... or G... creatorWalletAddress is required.' });
+      return;
+    }
+
+    const safeDepositUsd = Math.max(1, Number(depositUsdc) || 5);
+    const safeAsset: 'USDC' | 'XLM' = stakeAsset === 'XLM' ? 'XLM' : 'USDC';
+    const safeDuration = Math.max(2, Math.min(60, Math.round(Number(durationDays) || 5)));
+    const safeTarget = Math.max(3000, Math.min(50000, Math.round(Number(dailyStepTarget) || 3000)));
+    const safeVis: 'friends' | 'public' = visibility === 'public' ? 'public' : 'friends';
+    const resolvedNetwork: StellarNetwork = isValidNetwork(network) ? network : 'Stellar Mainnet';
+    const safeTodaySteps = Math.max(0, Math.min(85000, Math.round(Number(todaySteps) || 0)));
+    const safeXlmPrice = Math.max(0.01, Number(xlmPriceUsd) || 0.28);
+    const xlmEquiv = safeDepositUsd / safeXlmPrice;
+    const dailySliceUsd = safeDepositUsd / safeDuration;
+
+    const existing = readVaultStore();
+    const generateInviteCode = (): string => {
+      for (let i = 0; i < 8; i++) {
+        const candidate = `STEP-${safeDuration}D-${crypto
+          .randomBytes(2)
+          .toString('hex')
+          .toUpperCase()}`;
+        if (!existing.some((v) => v.inviteCode === candidate)) return candidate;
+      }
+      return `STEP-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    };
+
+    const inviteCode = generateInviteCode();
+    const resolvedEscrow = isValidStellarAddress(escrowAddress)
+      ? escrowAddress.trim()
+      : creatorWalletAddress.trim();
+
+    const creatorParticipant: StoredParticipant = {
+      id: `p-${crypto.randomBytes(4).toString('hex')}`,
+      name:
+        typeof creatorName === 'string' && creatorName.trim()
+          ? creatorName.trim().slice(0, 60)
+          : shortAddr(creatorWalletAddress.trim()),
+      avatarUrl: typeof creatorAvatarUrl === 'string' ? creatorAvatarUrl : '',
+      stellarAddress: shortAddr(creatorWalletAddress.trim()),
+      fullAddress: creatorWalletAddress.trim(),
+      relationship: 'You',
+      dailyHistory: Array(safeDuration)
+        .fill('pending')
+        .map((_, idx) => (idx === 0 && safeTodaySteps >= safeTarget ? 'completed' : 'pending')),
+      todaySteps: safeTodaySteps,
+      stakeAsset: safeAsset,
+      txHash: typeof txHash === 'string' && txHash.trim() ? txHash.trim() : undefined,
+      isCurrentUser: true,
+    };
+
+    const newVault: StoredVault = {
+      id: `vault-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      title: title.trim().slice(0, 80),
+      subtitle:
+        safeAsset === 'XLM'
+          ? `${xlmEquiv.toFixed(2)} XLM (~$${safeDepositUsd.toFixed(
+              2
+            )} USDC) across ${safeDuration} days at ${safeTarget.toLocaleString()} steps/day. 90% of missed days go to winners, 10% to creator dev.`
+          : `$${safeDepositUsd.toFixed(2)} USDC ($${dailySliceUsd.toFixed(
+              2
+            )}/day) across ${safeDuration} days at ${safeTarget.toLocaleString()} steps/day. 90% of missed days go to winners, 10% to creator dev.`,
+      status: 'active',
+      stakeAsset: safeAsset,
+      durationDays: safeDuration,
+      currentDay: 1,
+      dailyStepTarget: safeTarget,
+      depositUsdc: Number(safeDepositUsd.toFixed(2)),
+      targetSteps: safeDuration * safeTarget,
+      currentSteps: Math.min(safeDuration * safeTarget, safeTodaySteps),
+      stakedUsdc: Number(safeDepositUsd.toFixed(2)),
+      minStakeUsdc: Number(safeDepositUsd.toFixed(2)),
+      maxStakeUsdc: Number(safeDepositUsd.toFixed(2)),
+      poolTotalUsdc: Number(safeDepositUsd.toFixed(2)),
+      participants: 1,
+      estimatedYieldPct: 18,
+      earnedUsdc: 0,
+      daysRemaining: safeDuration,
+      minCadenceSpm: 85,
+      contractAddress: shortAddr(resolvedEscrow),
+      escrowAddress: resolvedEscrow,
+      creatorAddress: creatorWalletAddress.trim(),
+      network: resolvedNetwork,
+      txHash: typeof txHash === 'string' && txHash.trim() ? txHash.trim() : undefined,
+      createdAt: Date.now(),
+      visibility: safeVis,
+      inviteCode,
+      creatorFeePct: 10,
+      winnerPoolPct: 90,
+      roster: [creatorParticipant],
+    };
+
+    const nextList = [newVault, ...existing];
+    writeVaultStore(nextList);
+    res.status(201).json({ vault: newVault });
+  });
+
+  app.post('/api/vaults/join', (req: Request, res: Response) => {
+    const {
+      vaultId,
+      inviteCode,
+      walletAddress,
+      displayName,
+      avatarUrl,
+      stakeAsset,
+      txHash,
+      todaySteps,
+    } = req.body ?? {};
+
+    if (!isValidStellarAddress(walletAddress)) {
+      res.status(400).json({ error: 'Valid Stellar C... or G... walletAddress is required.' });
+      return;
+    }
+
+    const normalizedCode = typeof inviteCode === 'string' ? inviteCode.trim().toUpperCase() : '';
+    const targetId = typeof vaultId === 'string' ? vaultId.trim() : '';
+    const vaultsList = readVaultStore();
+    const index = vaultsList.findIndex(
+      (v) =>
+        (targetId && v.id === targetId) ||
+        (normalizedCode && v.inviteCode.toUpperCase() === normalizedCode)
+    );
+
+    if (index === -1) {
+      res.status(404).json({
+        error: normalizedCode
+          ? `No live game found with invite code "${normalizedCode}".`
+          : 'Challenge not found.',
+      });
+      return;
+    }
+
+    const target = vaultsList[index];
+    if (target.status === 'completed') {
+      res.status(400).json({ error: 'This challenge has already completed and settled.' });
+      return;
+    }
+
+    const cleanAddr = walletAddress.trim();
+    const shortened = shortAddr(cleanAddr);
+    const alreadyJoined = target.roster.some(
+      (p) => p.fullAddress === cleanAddr || p.stellarAddress === shortened
+    );
+    if (alreadyJoined) {
+      res.status(400).json({ error: 'This wallet has already joined this challenge.' });
+      return;
+    }
+
+    const safeAsset: 'USDC' | 'XLM' = stakeAsset === 'XLM' ? 'XLM' : 'USDC';
+    const safeSteps = Math.max(0, Math.min(85000, Math.round(Number(todaySteps) || 0)));
+    const newParticipant: StoredParticipant = {
+      id: `p-${crypto.randomBytes(4).toString('hex')}`,
+      name:
+        typeof displayName === 'string' && displayName.trim()
+          ? displayName.trim().slice(0, 60)
+          : shortened,
+      avatarUrl: typeof avatarUrl === 'string' ? avatarUrl : '',
+      stellarAddress: shortened,
+      fullAddress: cleanAddr,
+      relationship: target.visibility === 'friends' ? 'Friend' : 'New Match',
+      dailyHistory: Array(target.durationDays)
+        .fill('pending')
+        .map((_, idx) =>
+          idx === Math.max(0, target.currentDay - 1) && safeSteps >= target.dailyStepTarget
+            ? 'completed'
+            : 'pending'
+        ),
+      todaySteps: safeSteps,
+      stakeAsset: safeAsset,
+      txHash: typeof txHash === 'string' && txHash.trim() ? txHash.trim() : undefined,
+      isCurrentUser: false,
+    };
+
+    const nextRoster = [...target.roster, newParticipant];
+    const updatedVault: StoredVault = {
+      ...target,
+      status: target.status === 'available' ? 'active' : target.status,
+      stakedUsdc: target.depositUsdc,
+      poolTotalUsdc: Number((target.poolTotalUsdc + target.depositUsdc).toFixed(2)),
+      participants: nextRoster.length,
+      roster: nextRoster,
+    };
+
+    vaultsList[index] = updatedVault;
+    writeVaultStore(vaultsList);
+    res.json({ vault: updatedVault });
+  });
+
+  app.post('/api/vaults/sync-steps', (req: Request, res: Response) => {
+    const { walletAddress, todaySteps } = req.body ?? {};
+    if (!isValidStellarAddress(walletAddress)) {
+      res.status(400).json({ error: 'Valid walletAddress is required.' });
+      return;
+    }
+    const cleanAddr = walletAddress.trim();
+    const shortened = shortAddr(cleanAddr);
+    const safeSteps = Math.max(0, Math.min(85000, Math.round(Number(todaySteps) || 0)));
+
+    const vaultsList = readVaultStore();
+    let changed = false;
+
+    const updated = vaultsList.map((v) => {
+      if (v.status !== 'active' && v.status !== 'grace_sync') return v;
+      const dayIdx = Math.max(0, Math.min(v.durationDays - 1, v.currentDay - 1));
+      const metToday = safeSteps >= v.dailyStepTarget;
+      let vaultModified = false;
+
+      const nextRoster = v.roster.map((p) => {
+        if (p.fullAddress !== cleanAddr && p.stellarAddress !== shortened) return p;
+        vaultModified = true;
+        changed = true;
+        const nextHistory = p.dailyHistory.map((st, idx) =>
+          idx === dayIdx && metToday ? ('completed' as const) : st
+        );
+        return {
+          ...p,
+          todaySteps: safeSteps,
+          dailyHistory: nextHistory,
+        };
+      });
+
+      if (!vaultModified) return v;
+      return {
+        ...v,
+        roster: nextRoster,
+      };
+    });
+
+    if (changed) {
+      writeVaultStore(updated);
+    }
+    res.json({ vaults: updated });
+  });
+
+  app.post('/api/vaults/:id/finalize-grace', (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const vaultsList = readVaultStore();
+    const idx = vaultsList.findIndex((v) => v.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Challenge not found.' });
+      return;
+    }
+    if (vaultsList[idx].status === 'grace_sync') {
+      vaultsList[idx] = {
+        ...vaultsList[idx],
+        status: 'completed',
+        daysRemaining: 0,
+        graceHoursRemaining: 0,
+      };
+      writeVaultStore(vaultsList);
+    }
+    res.json({ vault: vaultsList[idx] });
+  });
+
+  app.post('/api/vaults/:id/claim', (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const vaultsList = readVaultStore();
+    const idx = vaultsList.findIndex((v) => v.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Challenge not found.' });
+      return;
+    }
+    vaultsList[idx] = {
+      ...vaultsList[idx],
+      yieldClaimed: true,
+    };
+    writeVaultStore(vaultsList);
+    res.json({ vault: vaultsList[idx] });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
