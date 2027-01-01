@@ -434,7 +434,7 @@ export default function App() {
       (userWithNoToken) => {
         if (!active) return;
         setHealth((prev) => {
-          if (prev.activeSource === 'fitbit') return prev;
+          if (prev.activeSource === 'fitbit' || prev.activeSource === 'export') return prev;
           if (userWithNoToken) {
             return {
               ...prev,
@@ -1282,11 +1282,11 @@ export default function App() {
         const fitMsg = fitErr instanceof Error ? fitErr.message : String(fitErr);
         setHealth((prev) => ({
           ...prev,
-          connected: true,
+          connected: false,
           syncing: false,
-          needsTokenRefresh: false,
+          needsTokenRefresh: true,
           activeSource: 'google_fit',
-          lastSyncedLabel: 'Google Verified',
+          lastSyncedLabel: 'Permission needed',
           userName,
           userEmail,
           userPhotoUrl,

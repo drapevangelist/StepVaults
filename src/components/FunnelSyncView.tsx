@@ -239,11 +239,12 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
     }
   };
 
-  // Automatically request signed attestation whenever Google Fit or Fitbit sync completes
+  // Automatically request signed attestation whenever Google Fit, Fitbit, or Export sync completes cleanly
   useEffect(() => {
     if (
       !mobileHandoffParams &&
       health.connected &&
+      !health.error &&
       sessionNonce &&
       !signingAttestation &&
       !attestationError &&
@@ -252,11 +253,16 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
         signedAttestation.steps !== dailySteps)
     ) {
       const resolvedSource =
-        health.activeSource === 'fitbit' ? 'fitbit_oauth' : 'google_fit_oauth';
+        health.activeSource === 'fitbit'
+          ? 'fitbit_oauth'
+          : health.activeSource === 'export'
+            ? 'android_health_connect'
+            : 'google_fit_oauth';
       void buildSignedAttestation(sessionNonce, dailySteps, weeklyCadence, resolvedSource);
     }
   }, [
     health.connected,
+    health.error,
     health.activeSource,
     sessionNonce?.nonce,
     dailySteps,
@@ -271,25 +277,29 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
       sessionNonce.network === wallet.network &&
       sessionNonce.expiresAt > Date.now() + 30_000;
 
-    const trigger = () => {
-      if (health.connected && health.activeSource === 'google_fit' && getGoogleHealthAccessToken()) {
-        void onSyncHealthNow();
-      } else {
-        void onConnectGoogleFit();
-      }
-    };
-
-    if (hasValidNonce) {
-      trigger();
-      return;
+    if (!hasValidNonce) {
+      void ensureSessionNonce();
     }
 
-    void ensureSessionNonce().then((bound) => {
-      if (bound) trigger();
-    });
+    // Must trigger popup synchronously inside click event so browser does not block it
+    if (health.connected && health.activeSource === 'google_fit' && getGoogleHealthAccessToken()) {
+      void onSyncHealthNow();
+    } else {
+      void onConnectGoogleFit();
+    }
   };
 
   const handleSecondaryFitbitSync = () => {
+    const hasValidNonce =
+      sessionNonce &&
+      sessionNonce.walletAddress === wallet.fullAddress &&
+      sessionNonce.network === wallet.network &&
+      sessionNonce.expiresAt > Date.now() + 30_000;
+
+    if (!hasValidNonce) {
+      void ensureSessionNonce();
+    }
+
     if (health.connected && health.activeSource === 'fitbit' && !health.needsTokenRefresh) {
       void onSyncHealthNow();
     } else {
@@ -472,7 +482,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
               {/* Official Google Sign-In Button */}
               <button
                 type="button"
-                disabled={health.syncing || bindingLoading || !sessionNonce}
+                disabled={health.syncing}
                 onClick={handlePrimaryGoogleFitSync}
                 className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-white border border-[#747775]/50 hover:bg-[#f8fafd] text-[#1f1f1f] text-[15px] font-semibold shadow-sm disabled:opacity-60 transition-all flex items-center justify-center gap-3 whitespace-nowrap"
               >
@@ -512,7 +522,7 @@ export const FunnelSyncView: React.FC<FunnelSyncViewProps> = ({
               {/* Secondary Fitbit Connect */}
               <button
                 type="button"
-                disabled={health.syncing || bindingLoading || !sessionNonce}
+                disabled={health.syncing}
                 onClick={handleSecondaryFitbitSync}
                 className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#002A3A] hover:bg-[#00394E] text-white text-[14px] font-semibold shadow-sm disabled:opacity-60 transition-all flex items-center justify-center gap-2.5 whitespace-nowrap"
               >

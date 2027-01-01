@@ -48,7 +48,7 @@ function formatGoogleAuthError(error: unknown): Error {
 
   if (code === 'auth/unauthorized-domain') {
     return new Error(
-      `Domain "${window.location.hostname}" is not authorized in Firebase Auth (${firebaseConfig.projectId}). Add it under Firebase Console → Authentication → Settings → Authorized domains, or open an authorized AI Studio URL.`
+      `Domain "${window.location.hostname}" is not authorized in Firebase Auth (${firebaseConfig.projectId}). Add it under Firebase Console → Authentication → Settings → Authorized domains, then hard-refresh this page.`
     );
   }
   if (code === 'auth/popup-blocked') {
@@ -59,7 +59,7 @@ function formatGoogleAuthError(error: unknown): Error {
   }
   if (msg.toLowerCase().includes('policy') || code === 'auth/operation-not-allowed') {
     return new Error(
-      'Google OAuth blocked this sign-in request. Confirm Fitness API is enabled and your email is added to OAuth Test Users, or use Fitbit below.'
+      'Google OAuth blocked this sign-in request. Confirm Google sign-in is enabled in Firebase Auth, Fitness API is enabled, and your email is added to OAuth Test Users (or use Fitbit below).'
     );
   }
   return error instanceof Error ? error : new Error(msg);
@@ -166,6 +166,20 @@ export async function fetchGoogleHealthSteps(
     throw new Error('Google Fit session expired (401). Please click Sign in with Google again.');
   }
 
+  if (res.status === 403) {
+    cachedAccessToken = null;
+    const rawMsg = json?.error?.message || '';
+    if (rawMsg.toLowerCase().includes('scope') || rawMsg.toLowerCase().includes('insufficient')) {
+      throw new Error(
+        'Google Fit permission was not granted. Click Sign in with Google and check the fitness activity permission box.'
+      );
+    }
+    throw new Error(
+      rawMsg ||
+        `Google Fit API returned 403 Forbidden. Enable the Fitness API in Google Cloud Console (${firebaseConfig.projectId}) and add your email to Test Users.`
+    );
+  }
+
   if (!res.ok) {
     throw new Error(
       json?.error?.message || `Google Fit API returned HTTP ${res.status}. Please try again.`
@@ -176,8 +190,13 @@ export async function fetchGoogleHealthSteps(
   const weeklyCadence: CadenceDay[] = [];
 
   for (let i = 0; i < 7; i++) {
-    const dayDate = new Date(startTimeMillis + i * 86_400_000);
-    const matchingBucket = rawBuckets[i];
+    const bucketStart = startTimeMillis + i * 86_400_000;
+    const dayDate = new Date(bucketStart);
+    const matchingBucket =
+      rawBuckets.find((b) => {
+        const bStart = Number(b.startTimeMillis);
+        return Number.isFinite(bStart) && Math.abs(bStart - bucketStart) < 43_200_000;
+      }) ?? rawBuckets[i];
     let steps = 0;
     for (const ds of matchingBucket?.dataset ?? []) {
       for (const pt of ds.point ?? []) {
